@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import { api, normalizeError } from "../../lib/api";
-import type { AssetFilter, AssetSort, AssetSummary, BatchOp, ReviewStatus } from "../../lib/types";
+import type { AssetSort, AssetSummary, BatchOp, ReviewStatus } from "../../lib/types";
 import { useProject, type LibraryView } from "../../app/ProjectContext";
 import { S } from "../../lib/strings";
 import {
   classNames,
+  copyText,
   displayUrl,
   emptyFilter,
   filterActiveCount,
@@ -19,6 +20,7 @@ import {
 } from "../../lib/utils";
 import { warmImages } from "../../lib/imageCache";
 import { Icon } from "../../components/Icon";
+import { ContextMenu, type ContextMenuEntry } from "../../components/ContextMenu";
 import {
   Badge,
   ConfirmDialog,
@@ -150,10 +152,7 @@ export function LibraryPage({ active }: { active: boolean }) {
     collections,
     reloadCollections,
     importSignal,
-    setJobsOpen,
-    reloadJobs,
     notify,
-    navigate,
   } = useProject();
 
   const [items, setItems] = useState<AssetSummary[]>([]);
@@ -199,10 +198,13 @@ export function LibraryPage({ active }: { active: boolean }) {
   const lastSortField = useRef(sort.field);
   const [batchOpen, setBatchOpen] = useState(false);
   const [excludeTargets, setExcludeTargets] = useState<string[] | null>(null);
-  const [collectionPrompt, setCollectionPrompt] = useState(false);
+  const [collectionTargets, setCollectionTargets] = useState<string[] | null>(null);
+  const [multiSelect, setMultiSelect] = useState(false);
+  const selecting = multiSelect || selection.length > 1;
+  const [assetMenu, setAssetMenu] = useState<{ asset: AssetSummary; x: number; y: number; anchor: HTMLElement } | null>(null);
+  const closeAssetMenu = useCallback(() => setAssetMenu(null), []);
   const [deleteCollection, setDeleteCollection] = useState<{ id: string; name: string } | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [dragging, setDragging] = useState(false);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const requestSeq = useRef(0);
@@ -245,7 +247,7 @@ export function LibraryPage({ active }: { active: boolean }) {
     if (metricsRequested.current) return;
     metricsRequested.current = true;
     try {
-      const result = await api.backfillMetrics();
+      const result = await api.backfillMetrics(project.id);
       if (result.total > 0) {
         notify({
           message: `正在后台分析 ${result.total} 张图片的颜色 / 曝光指标，完成后自动刷新`,
@@ -254,7 +256,7 @@ export function LibraryPage({ active }: { active: boolean }) {
     } catch {
       metricsRequested.current = false;
     }
-  }, [notify]);
+  }, [notify, project.id]);
 
   useEffect(() => {
     // 仅在用户本次主动切换到指标排序时补齐旧数据；恢复上次排序不重新拉起任务。
@@ -569,34 +571,46 @@ export function LibraryPage({ active }: { active: boolean }) {
     };
   }, [active]);
 
-  const openAsset = (id: string) => openWorkbench(id);
+  const openAsset = (id: string) => openWorkbench(id, { singleCrop: true });
+
+  useEffect(() => {
+    closeAssetMenu();
+  }, [active, filterKey, view, closeAssetMenu]);
+
+  const toggleGallerySelection = (id: string) => {
+    setMultiSelect(true);
+    toggleSelected(id);
+    setFocusedId(id);
+  };
+
+  const showAssetMenu = (asset: AssetSummary, anchor: HTMLElement, x: number, y: number) => {
+    setFocusedId(asset.id);
+    setAssetMenu({ asset, anchor, x, y });
+  };
+
+  const onAssetContextMenu = (asset: AssetSummary, event: React.MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    showAssetMenu(asset, event.currentTarget, event.clientX, event.clientY);
+  };
 
   const handleCardClick = (asset: AssetSummary, event: React.MouseEvent) => {
     dragSelectRef.current = null;
     scrollerRef.current?.focus({ preventScroll: true });
+    const current = selectionRef.current;
     if (event.shiftKey && focusedId) {
       const ids = items.map((item) => item.id);
       const from = ids.indexOf(focusedId);
       const to = ids.indexOf(asset.id);
       if (from >= 0 && to >= 0) {
         const [start, end] = from <= to ? [from, to] : [to, from];
-        setSelection(ids.slice(start, end + 1));
+        setMultiSelect(true);
+        setSelection([...current, ...ids.slice(start, end + 1)]);
         setFocusedId(asset.id);
         return;
       }
     }
-    if (event.ctrlKey || event.metaKey) {
-      toggleSelected(asset.id);
-      setFocusedId(asset.id);
-      return;
-    }
-    const current = selectionRef.current;
-    // 已有多个选中时，点击其他图片继续并入选区，避免误清空之前的选择。
-    if (current.length > 1 && !current.includes(asset.id)) {
-      const next = [...current, asset.id];
-      selectionRef.current = next;
-      setSelection(next);
-      setFocusedId(asset.id);
+    if (event.ctrlKey || event.metaKey || multiSelect || current.length > 1) {
+      toggleGallerySelection(asset.id);
       if (window.innerWidth >= 1280) setInspectorOpen(true);
       return;
     }
@@ -605,14 +619,17 @@ export function LibraryPage({ active }: { active: boolean }) {
     if (window.innerWidth >= 1280) setInspectorOpen(true);
   };
 
-  const toggleSelectAll = async () => {
-    if (allResultsSelected && visibleIds) {
+  const toggleSelectAll = async (deselectWhenAll = true) => {
+    if (deselectWhenAll && allResultsSelected && visibleIds) {
       setSelection(selection.filter((id) => !visibleIds.has(id)));
       return;
     }
     try {
       const ids = await api.assetIds(filter);
-      if (currentFilterKey.current === filterKey) setSelection(ids);
+      if (currentFilterKey.current === filterKey) {
+        setMultiSelect(ids.length > 0);
+        setSelection(ids);
+      }
     } catch (error) {
       notify({ tone: "danger", title: S.errors.generic, message: normalizeError(error).message });
     }
@@ -625,6 +642,7 @@ export function LibraryPage({ active }: { active: boolean }) {
       dragPointerRef.current =
         typeof x === "number" && typeof y === "number" ? { x, y } : null;
       const base = selectionRef.current;
+      setMultiSelect(true);
       dragSelectRef.current = { value, startIndex: index, base };
       const nextSet = new Set(base);
       if (value) nextSet.add(id);
@@ -783,6 +801,16 @@ export function LibraryPage({ active }: { active: boolean }) {
     if (editable) return;
     if (items.length === 0) return;
     const currentIndex = focusedId ? items.findIndex((item) => item.id === focusedId) : -1;
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      const asset = items[currentIndex];
+      const anchor = scrollerRef.current?.querySelector<HTMLElement>(`[data-asset-id="${asset?.id}"]`);
+      if (asset && anchor) {
+        event.preventDefault();
+        const rect = anchor.getBoundingClientRect();
+        showAssetMenu(asset, anchor, rect.left + 12, rect.top + 12);
+      }
+      return;
+    }
     let nextIndex = currentIndex;
     if (event.key === "ArrowRight") nextIndex = Math.min(items.length - 1, currentIndex + 1);
     else if (event.key === "ArrowLeft") nextIndex = Math.max(0, currentIndex - 1);
@@ -814,11 +842,11 @@ export function LibraryPage({ active }: { active: boolean }) {
       return;
     } else if (event.key === " " && focusedId) {
       event.preventDefault();
-      toggleSelected(focusedId);
+      toggleGallerySelection(focusedId);
       return;
     } else if (event.key === "a" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      void api.assetIds(filter).then(setSelection).catch(() => undefined);
+      void toggleSelectAll(false);
       return;
     } else {
       return;
@@ -827,7 +855,7 @@ export function LibraryPage({ active }: { active: boolean }) {
     const target = items[nextIndex];
     if (!target) return;
     setFocusedId(target.id);
-    setSelection([target.id]);
+    if (!multiSelect && selection.length < 2) setSelection([target.id]);
     const element = scrollerRef.current;
     if (view === "grid" && masonry) {
       const column = masonry.columnOf[nextIndex] ?? 0;
@@ -864,10 +892,10 @@ export function LibraryPage({ active }: { active: boolean }) {
     }
   };
 
-  const quickBatch = async (op: BatchOp) => {
-    if (selection.length === 0) return;
+  const quickBatch = async (op: BatchOp, ids = selection) => {
+    if (ids.length === 0) return;
     try {
-      const preview = await api.batchPreview({ assetIds: selection, op });
+      const preview = await api.batchPreview({ assetIds: ids, op });
       if (preview.count === 0) {
         notify({ message: preview.summary });
         return;
@@ -895,21 +923,20 @@ export function LibraryPage({ active }: { active: boolean }) {
     }
   };
 
-  const recycleSelection = async () => {
-    if (selection.length === 0) return;
-    const ids = [...selection];
+  const recycleSelection = async (ids = selection, restore = false) => {
+    if (ids.length === 0) return;
     try {
-      const result = await api.recycleAssets(ids);
+      const result = restore ? await api.dedupeRestore(ids) : await api.recycleAssets(ids);
       // 立即从图库移除，避免刷新合并旧尾部时暂时保留已回收图片。
       const recycled = new Set(ids);
       setItems((current) => current.filter((item) => !recycled.has(item.id)));
-      setTotal((current) => Math.max(0, current - result.moved));
-      clearSelection();
+      setTotal((current) => Math.max(0, current - (restore ? result.restored : result.moved)));
+      setSelection(selectionRef.current.filter((id) => !recycled.has(id)));
       bumpRefresh();
       notify({
         tone: "success",
-        title: "已移至回收区",
-        message: `共 ${result.moved} 张，可在「去重 → 回收区」恢复`,
+        title: restore ? "已从回收区恢复" : "已移至回收区",
+        message: restore ? `共 ${result.restored} 张` : `共 ${result.moved} 张，可在回收区恢复`,
         actionLabel: S.common.undo,
         onAction: async () => {
           try {
@@ -956,19 +983,20 @@ export function LibraryPage({ active }: { active: boolean }) {
   };
 
   const createCollection = async (name: string) => {
-    setCollectionPrompt(false);
+    const ids = collectionTargets ?? [];
+    setCollectionTargets(null);
     if (!name.trim()) return;
     try {
       const collection = await api.createCollection({ name: name.trim(), kind: "manual" });
       await reloadCollections();
-      if (selection.length > 0) {
+      if (ids.length > 0) {
         const preview = await api.batchPreview({
-          assetIds: selection,
+          assetIds: ids,
           op: { kind: "addToCollection", collection: collection.id },
         });
         if (preview.count > 0) await api.batchApply(preview.previewId);
         bumpRefresh();
-        notify({ tone: "success", message: `已创建集合「${collection.name}」并加入 ${selection.length} 张图片` });
+        notify({ tone: "success", message: `已创建集合「${collection.name}」并加入 ${ids.length} 张图片` });
       } else {
         notify({ tone: "success", message: `已创建集合「${collection.name}」` });
       }
@@ -1027,6 +1055,90 @@ export function LibraryPage({ active }: { active: boolean }) {
   };
 
   const showEmpty = !loading && total === 0;
+
+  const copyAssetProperty = async (asset: AssetSummary, field: "caption" | "tags" | "name" | "path" | "dimensions") => {
+    try {
+      let value: string;
+      if (field === "name") value = asset.name;
+      else {
+        const detail = await api.getAsset(asset.id, project.id);
+        const values = {
+          caption: detail.caption.finalText,
+          tags: detail.caption.tags.join(", "),
+          path: detail.sourcePath,
+          dimensions: `${detail.origWidth} × ${detail.origHeight} px`,
+        };
+        value = values[field];
+      }
+      if (!value.trim()) {
+        notify({ message: "该属性没有可复制的内容" });
+        return;
+      }
+      const copied = await copyText(value);
+      notify({ tone: copied ? "success" : "danger", message: copied ? "已复制到剪贴板" : "无法写入剪贴板" });
+    } catch (error) {
+      notify({ tone: "danger", message: normalizeError(error).message });
+    }
+  };
+
+  const assetMenuEntries = (asset: AssetSummary): ContextMenuEntry[] => {
+    const contains = selectionSet.has(asset.id);
+    const ids = contains ? selection : [asset.id];
+    const many = ids.length > 1;
+    return [
+      {
+        label: !selecting ? "开始多选" : contains ? "取消选中此图" : "加入多选",
+        icon: "check-circle",
+        action: () => {
+          if (contains && !selecting) setMultiSelect(true);
+          else toggleGallerySelection(asset.id);
+        },
+      },
+      {
+        label: "复制此图的属性", icon: "copy", children: [
+          { label: "完整标注", action: () => void copyAssetProperty(asset, "caption") },
+          { label: "标签", action: () => void copyAssetProperty(asset, "tags") },
+          { label: "文件名", action: () => void copyAssetProperty(asset, "name") },
+          { label: "源文件路径", action: () => void copyAssetProperty(asset, "path") },
+          { label: "原图尺寸", action: () => void copyAssetProperty(asset, "dimensions") },
+        ],
+      },
+      {
+        label: many ? `将 ${ids.length} 张图片添加到集合` : "添加到集合", icon: "folder", children: [
+          ...collections.filter((collection) => collection.kind !== "query").map((collection): ContextMenuEntry => ({
+            id: collection.id,
+            label: collection.name,
+            icon: "folder",
+            action: () => void quickBatch({ kind: "addToCollection", collection: collection.id }, ids),
+          })),
+          { label: "新建集合…", icon: "plus", action: () => setCollectionTargets(ids) },
+        ],
+      },
+      {
+        label: "跳转到", icon: "arrow-right", children: [
+          { label: "单图裁剪", icon: "crop", action: () => openAsset(asset.id) },
+          { label: "打标", icon: "tag", action: () => openWorkbench(asset.id, { destination: "tag" }) },
+          {
+            label: "在资源管理器中选中", icon: "folder-open", disabled: asset.missing,
+            action: () => void api.assetReveal(asset.id, project.id).catch((error) => {
+              notify({ tone: "danger", message: normalizeError(error).message });
+            }),
+          },
+        ],
+      },
+      ...(!filter.recycledOnly ? [{
+        label: many ? `将 ${ids.length} 张图片排除出训练集` : "排除出训练集",
+        icon: "x" as const,
+        action: () => setExcludeTargets(ids),
+      }] : []),
+      {
+        label: filter.recycledOnly ? "从回收区恢复" : many ? `将 ${ids.length} 张图片移至回收区` : "移至回收区",
+        icon: filter.recycledOnly ? "undo" : "trash",
+        danger: !filter.recycledOnly,
+        action: () => void recycleSelection(ids, filter.recycledOnly),
+      },
+    ];
+  };
 
   return (
     <div className="page" style={{ overflow: "hidden", display: "flex", flexDirection: "column" }}>
@@ -1161,7 +1273,7 @@ export function LibraryPage({ active }: { active: boolean }) {
                   icon="plus"
                   onClick={() => {
                     close();
-                    setCollectionPrompt(true);
+                    setCollectionTargets(selection);
                   }}
                 >
                   新建集合…
@@ -1232,6 +1344,18 @@ export function LibraryPage({ active }: { active: boolean }) {
             ]}
             ariaLabel={S.library.view}
           />
+          <button
+            type="button"
+            className={classNames("btn sm gallery-select-toggle", selecting ? "secondary" : "subtle")}
+            aria-pressed={selecting}
+            onClick={() => {
+              setMultiSelect(!selecting);
+              if (selecting) clearSelection();
+            }}
+          >
+            <Icon name="check-circle" className="sm" />
+            多选
+          </button>
         </div>
 
         {active ? <DatasetFilterChips /> : null}
@@ -1284,29 +1408,12 @@ export function LibraryPage({ active }: { active: boolean }) {
                     icon="search"
                     title={S.library.noResults}
                     body={S.library.noResultsBody}
-                    actions={
-                      <button
-                        type="button"
-                        className="btn primary"
-                        onClick={() => {
-                          setFilter(emptyFilter());
-                        }}
-                      >
-                        {S.common.clearAll}
-                      </button>
-                    }
                   />
                 ) : (
                   <EmptyState
                     icon="image"
                     title={S.library.emptyTitle}
                     body={S.library.emptyBody}
-                    actions={
-                      <button type="button" className="btn primary" onClick={() => setImportOpen(true)}>
-                        <Icon name="import" />
-                        {S.library.emptyImport}
-                      </button>
-                    }
                   />
                 )
               ) : view === "grid" && masonry ? (
@@ -1342,7 +1449,8 @@ export function LibraryPage({ active }: { active: boolean }) {
                                 selected={selectionSet.has(asset.id)}
                                 focused={focusedId === asset.id}
                                 onClick={(event) => handleCardClick(asset, event)}
-                                onToggle={() => toggleSelected(asset.id)}
+                                onToggle={() => toggleGallerySelection(asset.id)}
+                                onContextMenu={(event) => onAssetContextMenu(asset, event)}
                                 onOpen={() => void openAsset(asset.id)}
                                 onDragSelect={(value, event) =>
                                   startDragSelect(asset.id, value, event.clientX, event.clientY)
@@ -1381,7 +1489,8 @@ export function LibraryPage({ active }: { active: boolean }) {
                           selected={selectionSet.has(asset.id)}
                           focused={focusedId === asset.id}
                           onClick={(event) => handleCardClick(asset, event)}
-                          onToggle={() => toggleSelected(asset.id)}
+                          onToggle={() => toggleGallerySelection(asset.id)}
+                          onContextMenu={(event) => onAssetContextMenu(asset, event)}
                           onOpen={() => void openAsset(asset.id)}
                         />
                       </div>
@@ -1396,9 +1505,9 @@ export function LibraryPage({ active }: { active: boolean }) {
               )}
             </div>
 
-            {selection.length > 0 ? (
+            {selecting ? (
               <div
-                className={classNames("selection-bar", inspectorOpen && "shift")}
+                className="selection-bar"
                 role="region"
                 aria-label={S.library.selectedCount(selection.length)}
               >
@@ -1409,9 +1518,9 @@ export function LibraryPage({ active }: { active: boolean }) {
                 <div className="selection-actions">
                   <button
                     type="button"
-                    className="btn subtle"
+                    className="btn sm subtle"
                     onClick={() => void toggleSelectAll()}
-                    title={S.library.selectAll}
+                    disabled={!total}
                   >
                     <Icon name="check-circle" className="sm" />
                     <span>{allResultsSelected ? "取消全选" : "全选"}</span>
@@ -1420,7 +1529,14 @@ export function LibraryPage({ active }: { active: boolean }) {
                     width={240}
                     align="end"
                     renderTrigger={(toggle) => (
-                      <button type="button" className="btn subtle" onClick={toggle}>
+                      <button
+                        type="button"
+                        className="btn sm subtle selection-collection"
+                        aria-label={S.library.addToCollection}
+                        title={S.library.addToCollection}
+                        onClick={toggle}
+                        disabled={!selection.length}
+                      >
                         <Icon name="folder" className="sm" />
                         <span>{S.library.addToCollection}</span>
                       </button>
@@ -1442,40 +1558,35 @@ export function LibraryPage({ active }: { active: boolean }) {
                           </MenuItem>
                         ))}
                         <MenuSeparator />
-                        <MenuItem icon="plus" onClick={() => { close(); setCollectionPrompt(true); }}>
+                        <MenuItem icon="plus" onClick={() => { close(); setCollectionTargets(selection); }}>
                           新建集合并加入
                         </MenuItem>
                       </>
                     )}
                   </Dropdown>
-                  <button type="button" className="btn secondary" onClick={() => setBatchOpen(true)}>
-                    <Icon name="tag" className="sm" />
-                    <span>{S.library.batchEdit}</span>
+                  <button type="button" className="btn sm secondary" onClick={() => setBatchOpen(true)} disabled={!selection.length}>
+                    {S.library.batchEdit}
                   </button>
-                  {!filter.recycledOnly ? (
+                  {filter.recycledOnly ? (
                     <button
                       type="button"
-                      className="btn subtle"
-                      onClick={() => void recycleSelection()}
-                      title="将选中图片移至回收区，可撤销"
+                      className="btn sm subtle"
+                      onClick={() => void recycleSelection(selection, true)}
+                      disabled={!selection.length}
                     >
-                      <Icon name="trash" className="sm" />
-                      <span>回收</span>
+                      恢复
                     </button>
                   ) : null}
                   <Dropdown
                     width={240}
                     align="end"
                     renderTrigger={(toggle) => (
-                      <button type="button" className="btn subtle" onClick={toggle}>
-                        <Icon name="check-circle" className="sm" />
-                        <span>{S.library.review}</span>
-                        <Icon name="chevron-down" className="sm" />
-                      </button>
+                      <IconButton icon="more" label={S.library.batchMore} onClick={toggle} disabled={!selection.length} />
                     )}
                   >
                     {(close) => (
                       <>
+                        <MenuLabel>审核</MenuLabel>
                         <MenuItem
                           icon="check"
                           onClick={() => {
@@ -1513,18 +1624,7 @@ export function LibraryPage({ active }: { active: boolean }) {
                         >
                           恢复为待审核
                         </MenuItem>
-                      </>
-                    )}
-                  </Dropdown>
-                  <Dropdown
-                    width={220}
-                    align="end"
-                    renderTrigger={(toggle) => (
-                      <IconButton icon="more" label={S.library.batchMore} onClick={toggle} />
-                    )}
-                  >
-                    {(close) => (
-                      <>
+                        <MenuSeparator />
                         <MenuLabel>{S.library.filterSplit}</MenuLabel>
                         <MenuItem icon="lock" onClick={() => { close(); void quickBatch({ kind: "setSplit", split: "train" }); }}>
                           锁定训练
@@ -1533,7 +1633,7 @@ export function LibraryPage({ active }: { active: boolean }) {
                           锁定验证
                         </MenuItem>
                         <MenuItem icon="circle" onClick={() => { close(); void quickBatch({ kind: "setSplit", split: null }); }}>
-                          取消用途
+                          取消训练 / 验证锁定
                         </MenuItem>
                         <MenuSeparator />
                         <MenuItem icon="check-circle" onClick={() => { close(); void quickBatch({ kind: "lowercase" }); }}>
@@ -1542,10 +1642,17 @@ export function LibraryPage({ active }: { active: boolean }) {
                         <MenuItem icon="broom" onClick={() => { close(); void quickBatch({ kind: "cleanShort", maxLen: 2 }); }}>
                           清理短标签
                         </MenuItem>
+                        {!filter.recycledOnly ? (
+                          <>
+                            <MenuSeparator />
+                            <MenuItem icon="trash" danger onClick={() => { close(); void recycleSelection(); }}>
+                              移至回收区
+                            </MenuItem>
+                          </>
+                        ) : null}
                       </>
                     )}
                   </Dropdown>
-                  <IconButton icon="x" label={S.library.clearSelection} onClick={clearSelection} />
                 </div>
               </div>
             ) : null}
@@ -1563,9 +1670,6 @@ export function LibraryPage({ active }: { active: boolean }) {
                 onClose={() => setInspectorOpen(false)}
                 onResizeStart={beginInspectorResize}
                 onOpenWorkbench={(id) => void openAsset(id)}
-                onOpenBatch={() => setBatchOpen(true)}
-                onQuickBatch={(op) => void quickBatch(op)}
-                onExclude={(ids) => setExcludeTargets(ids)}
               />
             </>
           ) : null}
@@ -1602,7 +1706,7 @@ export function LibraryPage({ active }: { active: boolean }) {
 
       <PromptDialog
         open={excludeTargets !== null}
-        title={S.workbench.excludeTitle}
+        title={excludeTargets && excludeTargets.length > 1 ? `排除这 ${excludeTargets.length} 张图片？` : S.workbench.excludeTitle}
         body={S.workbench.excludeBody}
         label={S.workbench.excludeReason}
         placeholder={S.workbench.excludeReasonPlaceholder}
@@ -1612,15 +1716,22 @@ export function LibraryPage({ active }: { active: boolean }) {
         onClose={() => setExcludeTargets(null)}
       />
 
+      {assetMenu && active ? (
+        <ContextMenu key={`${assetMenu.asset.id}:${assetMenu.x}:${assetMenu.y}`}
+          x={assetMenu.x} y={assetMenu.y} label={assetMenu.asset.name}
+          entries={assetMenuEntries(assetMenu.asset)}
+          onClose={closeAssetMenu} returnFocus={assetMenu.anchor} />
+      ) : null}
+
       <PromptDialog
-        open={collectionPrompt}
+        open={collectionTargets !== null}
         title="新建集合"
-        body="创建手动集合，并加入当前选中的图片。"
+        body={collectionTargets?.length ? `将 ${collectionTargets.length} 张图片加入新集合。` : undefined}
         label={S.library.smartCollectionName}
         required
         confirmLabel={S.common.add}
         onSubmit={(value) => void createCollection(value)}
-        onClose={() => setCollectionPrompt(false)}
+        onClose={() => setCollectionTargets(null)}
       />
 
       <ConfirmDialog
@@ -1644,6 +1755,7 @@ function AssetCard({
   onClick,
   onToggle,
   onOpen,
+  onContextMenu,
   onDragSelect,
   onDragEnter,
 }: {
@@ -1654,6 +1766,7 @@ function AssetCard({
   onClick: (event: React.MouseEvent) => void;
   onToggle: () => void;
   onOpen: () => void;
+  onContextMenu: (event: React.MouseEvent<HTMLElement>) => void;
   onDragSelect: (value: boolean, event: React.PointerEvent<HTMLButtonElement>) => void;
   onDragEnter: () => void;
 }) {
@@ -1662,7 +1775,6 @@ function AssetCard({
   const badges: { label: string; tone: "danger" | "warning" | "info" | "neutral" }[] = [];
   if (asset.missing) badges.push({ label: "失联", tone: "danger" });
   if (asset.issueBlocking > 0) badges.push({ label: `阻塞 ${asset.issueBlocking}`, tone: "danger" });
-  if (asset.issueSuggestion > 0) badges.push({ label: `建议 ${asset.issueSuggestion}`, tone: "warning" });
   if (asset.hasDraft) badges.push({ label: "草稿", tone: "info" });
   if (asset.splitLock === "val") badges.push({ label: "验证", tone: "neutral" });
   return (
@@ -1674,6 +1786,7 @@ function AssetCard({
       data-asset-id={asset.id}
       onClick={onClick}
       onDoubleClick={onOpen}
+      onContextMenu={onContextMenu}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
@@ -1786,6 +1899,7 @@ function AssetListRow({
   onClick,
   onToggle,
   onOpen,
+  onContextMenu,
 }: {
   asset: AssetSummary;
   selected: boolean;
@@ -1793,6 +1907,7 @@ function AssetListRow({
   onClick: (event: React.MouseEvent) => void;
   onToggle: () => void;
   onOpen: () => void;
+  onContextMenu: (event: React.MouseEvent<HTMLElement>) => void;
 }) {
   const [failed, setFailed] = useState(false);
   return (
@@ -1800,9 +1915,11 @@ function AssetListRow({
       role="option"
       aria-selected={selected}
       className={classNames("asset-list-row", selected && "selected")}
+      data-asset-id={asset.id}
       style={focused ? { boxShadow: "0 0 0 1px var(--primary) inset" } : undefined}
       onClick={onClick}
       onDoubleClick={onOpen}
+      onContextMenu={onContextMenu}
       tabIndex={focused ? 0 : -1}
     >
       <button

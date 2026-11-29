@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
-import type { AppSettings, ModelCatalogEntry, ModelInfo, StorageStats } from "../../lib/types";
+import type { ModelInfo, StorageStats } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
 import { useRoot } from "../../app/AppProvider";
 import { S } from "../../lib/strings";
@@ -8,7 +8,6 @@ import {
   classNames,
   copyText,
   formatBytes,
-  formatDate,
   formatNumber,
   prettyPath,
 } from "../../lib/utils";
@@ -17,7 +16,6 @@ import {
   Badge,
   ConfirmDialog,
   Field,
-  Modal,
   Notice,
   Segmented,
   Select,
@@ -26,6 +24,7 @@ import {
 } from "../../components/ui";
 import { RegexGuide } from "./RegexGuide";
 import { VisionSettings } from "./VisionSettings";
+import { ModelDownloadDialog } from "./ModelDownloadDialog";
 
 interface Thresholds {
   lowResolutionRatio: number;
@@ -61,8 +60,6 @@ export function SettingsPage({ active }: { active: boolean }) {
     refreshProject,
     appInfo,
     notify,
-    closeProject,
-    navigate,
   } = useProject();
   const root = useRoot();
   const [projectName, setProjectName] = useState(project.name);
@@ -74,6 +71,7 @@ export function SettingsPage({ active }: { active: boolean }) {
     ...DEFAULT_THRESHOLDS,
     ...(project.settings.thresholds || {}),
   });
+  const [recheckAfterSave, setRecheckAfterSave] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
@@ -92,9 +90,7 @@ export function SettingsPage({ active }: { active: boolean }) {
   const [modelPending, setModelPending] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
-  const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   const [downloadOpen, setDownloadOpen] = useState(false);
-  const [downloadId, setDownloadId] = useState("");
 
   useEffect(() => {
     setProjectName(project.name);
@@ -121,13 +117,8 @@ export function SettingsPage({ active }: { active: boolean }) {
     setModelsLoading(true);
     setModelError(null);
     try {
-      const [list, entries] = await Promise.all([
-        api.models(),
-        api.modelCatalog().catch(() => [] as ModelCatalogEntry[]),
-      ]);
+      const list = await api.models();
       setModels(list.filter((item) => item.kind !== "vlm"));
-      setCatalog(entries);
-      setDownloadId((current) => current || entries.find((entry) => !entry.installed)?.id || entries[0]?.id || "");
     } catch (error) {
       setModelError(normalizeError(error).message);
     } finally {
@@ -221,13 +212,6 @@ export function SettingsPage({ active }: { active: boolean }) {
       baiduTranslateKey: translateKey.trim() || null,
     });
     notify({ message: "提示词翻译设置已保存" });
-  };
-
-  const startModelDownload = async () => {
-    if (!downloadId) return;
-    const entry = catalog.find((item) => item.id === downloadId);
-    root.startModelDownload(downloadId, entry?.name || downloadId);
-    setDownloadOpen(false);
   };
 
   const testWorker = async () => {
@@ -341,11 +325,6 @@ export function SettingsPage({ active }: { active: boolean }) {
               {project.name} · 项目设置、本地模型与存储诊断
             </div>
           </div>
-          <div className="spacer" />
-          <button type="button" className="btn subtle" onClick={() => navigate("library")}>
-            <Icon name="arrow-left" />
-            返回图库
-          </button>
         </div>
 
         <div className="settings-grid">
@@ -354,11 +333,11 @@ export function SettingsPage({ active }: { active: boolean }) {
             <div className="theme-cards">
               {(
                 [
-                  ["system", S.settings.themeSystem, "system", "monitor"],
-                  ["light", S.settings.themeLight, "light", "sun"],
-                  ["dark", S.settings.themeDark, "dark", "moon"],
+                  ["system", S.settings.themeSystem, "system"],
+                  ["light", S.settings.themeLight, "light"],
+                  ["dark", S.settings.themeDark, "dark"],
                 ] as const
-              ).map(([value, label, swatch, icon]) => (
+              ).map(([value, label, swatch]) => (
                 <button
                   key={value}
                   type="button"
@@ -516,14 +495,16 @@ export function SettingsPage({ active }: { active: boolean }) {
                 ]}
               />
             </Field>
-            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="btn subtle" onClick={() => void saveProject(false)} disabled={savingProject}>
+            <div className="row-wrap settings-save-row">
+              <Toggle
+                checked={recheckAfterSave}
+                onChange={setRecheckAfterSave}
+                disabled={savingProject}
+                label="保存后重新检查"
+              />
+              <button type="button" className="btn primary" onClick={() => void saveProject(recheckAfterSave)} disabled={savingProject}>
                 {savingProject ? <Spinner /> : <Icon name="save" />}
                 {S.settings.saveProject}
-              </button>
-              <button type="button" className="btn primary" onClick={() => void saveProject(true)} disabled={savingProject}>
-                {savingProject ? <Spinner /> : <Icon name="shield" />}
-                {S.settings.recompute}
               </button>
             </div>
           </section>
@@ -631,7 +612,7 @@ export function SettingsPage({ active }: { active: boolean }) {
           <section className="settings-card full">
             <h3><Icon name="sparkles" />提示词翻译</h3>
             <p className="hint">
-              未配置百度翻译时使用 MyMemory，百度请求失败时也会回退。
+              百度翻译未配置或请求失败时，文本会发送至 MyMemory。
             </p>
             <div className="grid-2">
               <Field label="百度翻译 AppID">
@@ -672,18 +653,11 @@ export function SettingsPage({ active }: { active: boolean }) {
                   {modelsLoading ? <Spinner /> : <Icon name="refresh" className="sm" />}
                   {S.common.refresh}
                 </button>
-                <button type="button" className="btn subtle sm" onClick={() => void api.openModelsDir().catch((error) => notify({ tone: "danger", message: normalizeError(error).message }))}>
-                  <Icon name="folder-open" className="sm" />
-                  {S.settings.openModelDir}
-                </button>
               </div>
             </div>
-            <p className="hint">
-              本地模型只在本机运行，不上传图片。WD14 适配器从模型目录读取 model.onnx 与 selected_tags.csv。
-            </p>
             {modelError ? <Notice tone="danger">{modelError}</Notice> : null}
             {models.length === 0 && !modelsLoading ? (
-              <Notice tone="warning">未找到本地模型。可使用「下载模型」，或把模型文件放入下方显示的 models 文件夹。</Notice>
+              <Notice tone="warning">尚未安装本地模型。</Notice>
             ) : (
               <table className="model-table">
                 <thead>
@@ -721,7 +695,7 @@ export function SettingsPage({ active }: { active: boolean }) {
               </table>
             )}
             <div className="grid-2">
-              <Field label={S.settings.modelsDir} hint="新下载的 WD14 与 Florence-2 模型统一存放在应用安装根目录下的 models 文件夹。">
+              <Field label={S.settings.modelsDir}>
                 <div className="input-row">
                   <input
                     className="input mono"
@@ -873,7 +847,6 @@ export function SettingsPage({ active }: { active: boolean }) {
 
           <section className="settings-card full">
             <h3><Icon name="keyboard" />{S.settings.shortcuts}</h3>
-            <p className="hint">{S.settings.shortcutsHint}</p>
             <div className="shortcut-list">
               {[
                 [S.settings.shortcutOpen, ["Ctrl", "O"]],
@@ -896,64 +869,11 @@ export function SettingsPage({ active }: { active: boolean }) {
                 </div>
               ))}
             </div>
-            <p className="hint">{S.settings.shortcutsNote}</p>
           </section>
         </div>
       </div>
 
-      <Modal
-        open={downloadOpen}
-        onClose={() => setDownloadOpen(false)}
-        title="下载本地模型"
-        subtitle="从 Hugging Face 下载 WD14 ONNX 标签模型或 Florence-2 base-ft 权重到本机模型目录；图片不会上传。"
-        width="wide"
-        closeOnBackdrop
-        footer={
-          <>
-            <button type="button" className="btn ghost" onClick={() => setDownloadOpen(false)}>
-              {S.common.cancel}
-            </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!downloadId}
-              onClick={() => void startModelDownload()}
-            >
-              <Icon name="download" />
-              转入后台下载
-            </button>
-          </>
-        }
-      >
-        <div className="model-download-list">
-          {catalog.map((entry) => (
-            <label
-              key={entry.id}
-              className={classNames("model-download-row", downloadId === entry.id && "selected")}
-            >
-              <input
-                type="radio"
-                name="model-download"
-                value={entry.id}
-                checked={downloadId === entry.id}
-                onChange={() => setDownloadId(entry.id)}
-              />
-              <span className="grow">
-                <span className="model-download-name">
-                  {entry.name}
-                  {entry.installed ? <Badge tone="success">已安装</Badge> : null}
-                </span>
-                <span className="model-download-meta">
-                  {entry.id.startsWith("microsoft--") ? "自然语言描述" : "标签建议"} · {entry.repo} · {entry.approxSize}
-                </span>
-              </span>
-            </label>
-          ))}
-        </div>
-        <Notice tone="info">
-          下载将继续，可在右下角查看进度。WD14 用于短语标签，Florence-2 用于自然语言描述；依赖与运行库信息见对应模型详情。
-        </Notice>
-      </Modal>
+      <ModelDownloadDialog open={downloadOpen} onClose={() => setDownloadOpen(false)} />
 
       <ConfirmDialog
         open={clearPending}

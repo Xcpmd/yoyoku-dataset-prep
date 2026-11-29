@@ -34,20 +34,6 @@ pub struct CollectionUpdate {
     pub target_height: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CollectionDetail {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub count: i64,
-    pub created_at: String,
-    pub query: Option<AssetFilter>,
-    pub sort: Option<AssetSort>,
-    pub target_width: Option<i64>,
-    pub target_height: Option<i64>,
-}
-
 pub fn list(project: &Project) -> AppResult<Vec<CollectionInfo>> {
     let conn = project.conn();
     let mut statement = conn.prepare(
@@ -201,14 +187,5 @@ pub fn ids(project: &Project, collection_id: &str, offset: i64, limit: i64) -> A
     let rows = statement.query_map(params![collection_id, limit.clamp(1, 5000), offset.max(0)], |row| {
         row.get::<_, String>(0)
     })?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
-}
-
-pub fn members(project: &Project, collection_id: &str) -> AppResult<Vec<String>> {
-    let conn = project.conn();
-    let mut statement = conn.prepare(
-        "SELECT asset_id FROM collection_assets WHERE collection_id = ?1",
-    )?;
-    let rows = statement.query_map(params![collection_id], |row| row.get::<_, String>(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }

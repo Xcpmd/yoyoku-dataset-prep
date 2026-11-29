@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
 import type {
   ExportConfig,
   ExportPreview,
   ExportRecordInfo,
-  SplitSummary,
 } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
 import { S } from "../../lib/strings";
@@ -64,16 +63,13 @@ function loadPresets(): Preset[] {
 export function ExportPage({ active }: { active: boolean }) {
   const {
     project,
-    settings,
     collections,
     selection,
     notify,
     navigate,
     jobs,
     reloadJobs,
-    setJobsOpen,
     openWorkbench,
-    navigateToLibrary,
     bumpRefresh,
   } = useProject();
 
@@ -155,7 +151,6 @@ export function ExportPage({ active }: { active: boolean }) {
   const [report, setReport] = useState<ExportRecordInfo | null>(null);
   const [presets, setPresets] = useState<Preset[]>(loadPresets);
   const [presetPrompt, setPresetPrompt] = useState(false);
-  const [presetName, setPresetName] = useState("");
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
 
   const patchConfig = (updater: (current: ExportConfig) => ExportConfig) => {
@@ -336,7 +331,6 @@ export function ExportPage({ active }: { active: boolean }) {
     skipped: project.counts.excluded,
   };
 
-  const summarySplit: SplitSummary | null = preview?.split || null;
 
   const setScopeMode = (mode: ExportConfig["scope"]["mode"]) => {
     patchConfig((current) => ({
@@ -397,8 +391,16 @@ export function ExportPage({ active }: { active: boolean }) {
 
   const selectedPreviewFile = preview?.files.find((file) => file.path === selectedFile) || preview?.files[0];
 
+  const currentStepRef = useRef<HTMLSpanElement>(null);
+  const previousStep = useRef(step);
+  useEffect(() => {
+    if (previousStep.current === step) return;
+    previousStep.current = step;
+    if (active) currentStepRef.current?.focus();
+  }, [active, step]);
+
   return (
-    <div className="page">
+    <div className="page export-scroll">
       <div className="export-page">
         <div className="export-head">
           <div>
@@ -413,36 +415,27 @@ export function ExportPage({ active }: { active: boolean }) {
               {S.export.history}
               {records.length > 0 ? <span className="count">{records.length}</span> : null}
             </button>
-            <button type="button" className="btn ghost" onClick={() => void loadRecords()}>
-              <Icon name="refresh" />
-              {S.common.refresh}
-            </button>
           </div>
         </div>
 
-        <div className="export-stepper" role="tablist" aria-label="导出步骤">
+        <div className="export-stepper" role="group" aria-label="导出步骤">
           {STEPS.map((label, index) => (
             <div key={label} style={{ display: "contents" }}>
               {index > 0 ? <span className="step-sep" /> : null}
-              <button
-                type="button"
+              <span
                 className={classNames("step", step === index && "active", step > index && "done")}
-                onClick={() => {
-                  if (index < step) setStep(index);
-                }}
                 aria-current={step === index ? "step" : undefined}
+                aria-label={`第 ${index + 1} 步，共 ${STEPS.length} 步，${label}`}
+                ref={step === index ? currentStepRef : undefined}
+                tabIndex={step === index ? -1 : undefined}
               >
                 <span className="step-index">
                   {step > index ? <Icon name="check" className="sm" /> : index + 1}
                 </span>
                 {label}
-              </button>
+              </span>
             </div>
           ))}
-          <div className="spacer" />
-          <span className="hint" style={{ paddingRight: 8 }}>
-            {S.export.confirmFreeze}
-          </span>
         </div>
 
         {previewError ? <Notice tone="danger">{previewError}</Notice> : null}
@@ -645,7 +638,6 @@ export function ExportPage({ active }: { active: boolean }) {
                         type="button"
                         className="btn ghost sm"
                         onClick={() => {
-                          setPresetName("");
                           setPresetPrompt(true);
                         }}
                       >
@@ -1434,10 +1426,6 @@ export function ExportPage({ active }: { active: boolean }) {
                         }}
                       />
                     </div>
-                    <button type="button" className="btn ghost sm" onClick={() => setJobsOpen(true)}>
-                      <Icon name="tasks" className="sm" />
-                      {S.jobs.title}
-                    </button>
                   </section>
                 ) : result ? (
                   <section className="export-result">
@@ -1505,7 +1493,6 @@ export function ExportPage({ active }: { active: boolean }) {
                         type="button"
                         className="btn ghost"
                         onClick={() => {
-                          setPresetName("");
                           setPresetPrompt(true);
                         }}
                       >
@@ -1683,6 +1670,12 @@ export function ExportPage({ active }: { active: boolean }) {
         onClose={() => setHistoryOpen(false)}
         title={S.export.history}
         width="wide"
+        footer={
+          <button type="button" className="btn subtle" onClick={() => void loadRecords()}>
+            <Icon name="refresh" />
+            {S.common.refresh}
+          </button>
+        }
       >
         {records.length === 0 ? (
           <EmptyState icon="archive" title={S.export.historyEmpty} />

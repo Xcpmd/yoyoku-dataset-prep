@@ -1,11 +1,11 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
+import { currentTaskProjectId, startTask } from "../../lib/tasks";
 import type {
   AssetDetail,
   AssetPatch,
   AssetSummary,
   CaptionMode,
-  CaptionSaveResult,
   ModelInfo,
   ReviewStatus,
   TransformPlan,
@@ -19,6 +19,7 @@ import {
   captionStatsLocal,
   classNames,
   computeGeometry,
+  filterActiveCount,
   finalizeCaptionLocal,
   formatBytes,
   isEditableElement,
@@ -36,6 +37,7 @@ import {
   Modal,
   Notice,
   PromptDialog,
+  Segmented,
   Spinner,
 } from "../../components/ui";
 import { CanvasStage, type CanvasBackground, type CanvasMode } from "./CanvasStage";
@@ -86,19 +88,20 @@ export function WorkbenchPage({
     workbenchId,
     sequence,
     sequenceLabel,
+    sequencePending,
+    sequenceError,
     refreshSequence,
+    filter,
     openWorkbench,
     notify,
     bumpRefresh,
     refreshToken,
     navigate,
-    setJobsOpen,
   } = useProject();
   const { modelRevision, settings: appSettings } = useRoot();
 
   const [detail, setDetail] = useState<AssetDetail | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [assetLoadError, setAssetLoadError] = useState<{ id: string; message: string } | null>(null);
   const [loadNonce, setLoadNonce] = useState(0);
   const [captionLoadKey, setCaptionLoadKey] = useState(0);
   const [plan, setPlan] = useState<TransformPlan | null>(null);
@@ -143,7 +146,6 @@ export function WorkbenchPage({
   const [captionText, setCaptionText] = useState("");
   const [captionDirty, setCaptionDirty] = useState(false);
   const [captionSaveState, setCaptionSaveState] = useState<CaptionSaveState>("saved");
-  const [captionPreview, setCaptionPreview] = useState<CaptionSaveResult | null>(null);
   const [captionPreviewState, setCaptionPreviewState] = useState<{
     finalText: string;
     stats: { charCount: number; tagCount: number; tokenEstimate: number | null; tokenizerNote: string };
@@ -184,7 +186,6 @@ export function WorkbenchPage({
   const captionSaveRef = useRef<CaptionSaveState>("saved");
   const flushRef = useRef<() => Promise<void>>(async () => undefined);
   const filmRef = useRef<HTMLDivElement>(null);
-  const loadNonceRef = useRef(0);
   const railDragRef = useRef<boolean | null>(null);
 
   assetIdRef.current = detail?.summary.id || workbenchId;
@@ -196,7 +197,12 @@ export function WorkbenchPage({
 
   const triggerWord = project.triggerWord;
   const currentId = detail?.summary.id || workbenchId;
+  const detailMatches = detail !== null && detail.summary.id === workbenchId;
+  const loadError = assetLoadError?.id === workbenchId ? assetLoadError.message : null;
+  const filtered = filterActiveCount(filter) > 0 || !!filter.regexSearch;
+  const railLabel = filtered && sequenceLabel === S.workbench.sequenceLibrary ? "筛选结果" : "全部图片";
   const sequenceSet = useMemo(() => new Set(sequence), [sequence]);
+  const detailInSequence = detail !== null && sequenceSet.has(detail.summary.id);
   const currentIndex = currentId ? sequence.indexOf(currentId) : -1;
   const geometry = useMemo(
     () => (plan && detail ? computeGeometry(plan, detail.normWidth, detail.normHeight) : null),
@@ -294,7 +300,6 @@ export function WorkbenchPage({
     setCaptionText(duplicateLegacyText || hydratedTags.length > 0 && hydratedText.trim().length === 0 ? "" : hydratedText);
     setCaptionDirty(false);
     setCaptionSaveState("saved");
-    setCaptionPreview(null);
     setCaptionPreviewState({
       finalText: data.caption.finalText,
       stats: {
@@ -322,11 +327,9 @@ export function WorkbenchPage({
         setDetail(null);
         setPlan(null);
         setAppliedPlan(null);
-        setLoading(false);
         return;
       }
-      setLoading(true);
-      setLoadError(null);
+      setAssetLoadError(null);
       try {
         const data = await api.getAsset(workbenchId);
         if (cancelled) return;
@@ -334,10 +337,8 @@ export function WorkbenchPage({
       } catch (error) {
         if (!cancelled) {
           setDetail(null);
-          setLoadError(normalizeError(error).message);
+          setAssetLoadError({ id: workbenchId, message: normalizeError(error).message });
         }
-      } finally {
-        if (!cancelled) setLoading(false);
       }
     };
     void run();
@@ -369,7 +370,7 @@ export function WorkbenchPage({
         tags: captured.tags,
         text: captured.text,
         expectedRevision: expected,
-      });
+      }, project.id);
       if (assetIdRef.current !== id) return true;
       revisionRef.current = result.assetRevision;
       const same =
@@ -434,7 +435,7 @@ export function WorkbenchPage({
       }
       return false;
     }
-  }, [bumpRefresh, notify]);
+  }, [bumpRefresh, notify, project.id]);
 
   /** 从右侧提示词库把短语追加到当前图片，并立即落盘。 */
   const addTagsToCurrent = useCallback(
@@ -707,13 +708,14 @@ export function WorkbenchPage({
       if (pending.length === 0) return;
       try {
         const list = await api.assetSummaries(pending);
+        if (generation !== filmGenerationRef.current) return;
         for (const id of pending) {
           filmInFlightRef.current.delete(id);
           filmRequestedRef.current.add(id);
         }
-        if (generation !== filmGenerationRef.current) return;
         mergeFilmSummaries(list);
       } catch {
+        if (generation !== filmGenerationRef.current) return;
         for (const id of pending) filmInFlightRef.current.delete(id);
       }
     },
@@ -756,7 +758,7 @@ export function WorkbenchPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sequence, active, fetchFilmSummaries]);
 
-  // 保存/裁切后的刷新只重取当前附近与选中项，避免整库重新拉摘要。
+  // 保存/裁剪后的刷新只重取当前附近与选中项，避免整库重新拉摘要。
   useEffect(() => {
     if (!active || sequence.length === 0) return;
     const index = currentId ? sequence.indexOf(currentId) : 0;
@@ -776,10 +778,11 @@ export function WorkbenchPage({
   const filmScrollTimer = useRef<number | undefined>(undefined);
   const onFilmScroll = () => {
     if (filmScrollTimer.current) return;
+    const generation = filmGenerationRef.current;
     filmScrollTimer.current = window.setTimeout(() => {
       filmScrollTimer.current = undefined;
       const element = filmRef.current;
-      if (!element || sequence.length === 0) return;
+      if (!element || sequence.length === 0 || generation !== filmGenerationRef.current) return;
       const start = Math.max(0, Math.floor(element.scrollTop / 53) - 20);
       const end = Math.min(sequence.length, start + 140);
       void fetchFilmSummaries(sequence.slice(start, end));
@@ -811,6 +814,7 @@ export function WorkbenchPage({
   useEffect(() => {
     if (!active) return;
     const handler = (event: KeyboardEvent) => {
+      if (sequencePending || sequenceError || !detailMatches) return;
       if (event.isComposing || event.keyCode === 229) return;
       if (isEditableElement(event.target)) return;
       if (pendingReview || excludeOpen) return;
@@ -839,7 +843,7 @@ export function WorkbenchPage({
       window.removeEventListener("yoyoku:undo-applied", undoListener);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, currentId, pendingReview, excludeOpen, sequence, filmSummaries]);
+  }, [active, currentId, detailMatches, sequencePending, sequenceError, pendingReview, excludeOpen, sequence, filmSummaries]);
 
   const updatePlan = useCallback((next: TransformPlan) => {
     setPlan(next);
@@ -908,45 +912,53 @@ export function WorkbenchPage({
     if (!detail || !plan || targets.length === 0) return false;
     setApplying(true);
     setBatchProgress({ done: 0, total: targets.length });
+    let task: ReturnType<typeof startTask> | undefined;
     try {
       const captionOk = await saveCaptionNow();
-      if (!captionOk) return false;
+      if (!captionOk || currentTaskProjectId() !== project.id) return false;
+      task = startTask("crop-batch", linked ? "联动裁剪" : "批量裁剪", { total: targets.length });
       const summaries = await api.assetSummaries(targets);
       const revisions = new Map(summaries.map((item) => [item.id, item.revision]));
       if (detail) revisions.set(detail.summary.id, revisionRef.current);
       let applied = 0;
       const failures: string[] = [];
-      for (const id of targets) {
-        const expected = revisions.get(id);
-        if (typeof expected !== "number") {
-          failures.push("图片已不存在");
-          setBatchProgress((current) => ({ done: (current?.done || 0) + 1, total: targets.length }));
-          continue;
-        }
+      for (const [index, id] of targets.entries()) {
+        if (currentTaskProjectId() !== project.id) throw new Error("项目已切换，剩余图片未处理。");
         try {
-          await api.transformSave(id, plan, expected);
-          applied += 1;
-        } catch (error) {
-          const normalized = normalizeError(error);
-          if (normalized.code === "REVISION_CONFLICT") {
-            try {
-              const fresh = await api.getAsset(id);
-              await api.transformSave(id, plan, fresh.summary.revision);
-              applied += 1;
-              setBatchProgress((current) => ({ done: (current?.done || 0) + 1, total: targets.length }));
-              continue;
-            } catch (retryError) {
-              failures.push(
-                `${summaries.find((item) => item.id === id)?.name || id.slice(0, 8)}：${normalizeError(retryError).message}`,
-              );
-              setBatchProgress((current) => ({ done: (current?.done || 0) + 1, total: targets.length }));
-              continue;
-            }
+          const expected = revisions.get(id);
+          if (typeof expected !== "number") {
+            failures.push("图片已不存在");
+            continue;
           }
-          failures.push(`${summaries.find((item) => item.id === id)?.name || id.slice(0, 8)}：${normalized.message}`);
+          try {
+            await api.transformSave(id, plan, expected, project.id);
+            applied += 1;
+          } catch (error) {
+            const normalized = normalizeError(error);
+            if (normalized.code === "REVISION_CONFLICT") {
+              try {
+                const fresh = await api.getAsset(id, project.id);
+                await api.transformSave(id, plan, fresh.summary.revision, project.id);
+                applied += 1;
+                continue;
+              } catch (retryError) {
+                failures.push(
+                  `${summaries.find((item) => item.id === id)?.name || id.slice(0, 8)}：${normalizeError(retryError).message}`,
+                );
+                continue;
+              }
+            }
+            failures.push(`${summaries.find((item) => item.id === id)?.name || id.slice(0, 8)}：${normalized.message}`);
+          }
+        } finally {
+          task.update({ done: index + 1, failed: failures.length }, false);
+          setBatchProgress({ done: index + 1, total: targets.length });
         }
-        setBatchProgress((current) => ({ done: (current?.done || 0) + 1, total: targets.length }));
       }
+      task.complete({
+        status: failures.length ? (applied ? "completed_with_errors" : "failed") : "completed",
+        result: { errors: failures.slice(0, 20).map((message) => ({ message })) },
+      });
       if (applied > 0) {
         bumpRefresh();
         reloadDetail(true);
@@ -961,7 +973,7 @@ export function WorkbenchPage({
             ? async () => {
                 try {
                   for (let index = 0; index < applied; index += 1) {
-                    await api.undo();
+                    await api.undo(undefined, project.id);
                   }
                   bumpRefresh();
                   reloadDetail(true);
@@ -974,6 +986,7 @@ export function WorkbenchPage({
       });
       return applied > 0;
     } catch (error) {
+      task?.fail(error);
       notify({ tone: "danger", title: S.common.saveFailed, message: normalizeError(error).message });
       return false;
     } finally {
@@ -1132,13 +1145,13 @@ export function WorkbenchPage({
     text.trim().split(/(?<=[.!?。！？])(?=\s+|$)|\n+/).map((sentence) => sentence.trim()).filter(Boolean);
 
   const augmentCaptionWithModels = async (assetId: string, modelIds: string[]) => {
-    const detail = await api.getAsset(assetId);
+    const detail = await api.getAsset(assetId, project.id);
     const suggestion = await api.generateSuggestion({
       assetId,
       models: modelIds,
       threshold: 0.35,
       characterThreshold: 0.85,
-    });
+    }, project.id);
     const incoming = [...suggestion.tags];
     if (!suggestion.visionLanguage && suggestion.text.trim()) incoming.push(...splitSentencePhrases(suggestion.text));
 
@@ -1179,7 +1192,7 @@ export function WorkbenchPage({
       text: mergedText,
       expectedRevision: detail.summary.revision,
       source: "suggestion",
-    });
+    }, project.id);
     return { added: addedPhrases.length, sentences: addedSentences.length, historySeq: saved.historySeq };
   };
 
@@ -1209,9 +1222,13 @@ export function WorkbenchPage({
     setAiTagDoneIds([]);
     setAiTagActiveId(currentId);
     setAiTagProgress({ done: 0, total: 1 });
+    let task: ReturnType<typeof startTask> | undefined;
     try {
       if (!(await saveCaptionNow()) || assetIdRef.current !== runId) return;
+      if (currentTaskProjectId() !== project.id) return;
+      task = startTask("ai-tag", "AI 打标", { total: 1 });
       const result = await augmentCaptionWithModels(runId, tagModelIds);
+      task.complete({ done: 1 });
       if (result.historySeq !== null) {
         bumpRefresh();
         if (assetIdRef.current === runId && !captionRef.current.dirty) reloadDetail(true);
@@ -1226,6 +1243,7 @@ export function WorkbenchPage({
       setAiTagDoneIds([runId]);
       setAiTagProgress({ done: 1, total: 1 });
     } catch (error) {
+      task?.fail(error);
       notify({ tone: "danger", title: "AI 打标失败", message: normalizeError(error).message });
     } finally {
       aiTagLock.current = false;
@@ -1242,10 +1260,11 @@ export function WorkbenchPage({
     const targets = railSelection;
     if (!tagModelIds.length || targets.length === 0 || tagBatchLock.current || aiTagLock.current) return;
     tagBatchLock.current = true;
-    if (!(await saveCaptionNow())) {
+    if (!(await saveCaptionNow()) || currentTaskProjectId() !== project.id) {
       tagBatchLock.current = false;
       return;
     }
+    const task = startTask("ai-tag", "批量 AI 打标", { total: targets.length });
     const localModelIds = tagModelIds.filter((id) => !id.startsWith("vlm:"));
     if (aiHighlightTimer.current) window.clearTimeout(aiHighlightTimer.current);
     setTagBatchOpen(false);
@@ -1261,9 +1280,10 @@ export function WorkbenchPage({
       // begin 内部会先清理上一次可能残留的常驻进程。
       if (localModelIds.length) {
         setTagBatchPhase("加载模型中…");
+        task.update({ phase: "正在加载模型" }, false);
         try {
           await withTimeout(
-            api.taggerBatchBegin(localModelIds),
+            api.taggerBatchBegin(localModelIds, project.id),
             15 * 60 * 1000,
             "模型加载超时，请检查模型文件或改用更小的模型。",
           );
@@ -1276,7 +1296,9 @@ export function WorkbenchPage({
         }
       }
       setTagBatchPhase(null);
+      task.update({ phase: null }, false);
       for (const [index, id] of targets.entries()) {
+        if (currentTaskProjectId() !== project.id) throw new Error("项目已切换，剩余图片未处理。");
         setAiTagActiveId(id);
         try {
           const result = await augmentCaptionWithModels(id, tagModelIds);
@@ -1285,14 +1307,18 @@ export function WorkbenchPage({
         } catch (error) {
           failed += 1;
           if (!firstFailure) {
-            const summary = (await api.assetSummaries([id]).catch(() => []))[0];
-            firstFailure = `${summary?.name ?? id.slice(0, 8)}：${normalizeError(error).message}`;
+            firstFailure = normalizeError(error).message;
           }
         }
         setAiTagActiveId(null);
+        task.update({ done: index + 1, failed }, false);
         setTagBatchProgress({ done: index + 1, total: targets.length });
         setAiTagProgress({ done: index + 1, total: targets.length });
       }
+      task.complete({
+        status: failed ? (failed === targets.length ? "failed" : "completed_with_errors") : "completed",
+        result: firstFailure ? { errors: [{ message: firstFailure }] } : null,
+      });
       const saved = historySeqs.length;
       if (saved) {
         bumpRefresh();
@@ -1301,7 +1327,7 @@ export function WorkbenchPage({
       }
       notify({
         tone: failed ? "warning" : "success",
-        title: "批量打标完成",
+        title: failed === targets.length ? "批量打标失败" : failed ? "批量打标部分失败" : "批量打标完成",
         message:
           saved > 0
             ? `已为 ${saved} 张补充标注${failed ? `，${failed} 张失败：${firstFailure}` : ""}`
@@ -1312,7 +1338,7 @@ export function WorkbenchPage({
             ? async () => {
                 try {
                   for (let index = historySeqs.length - 1; index >= 0; index -= 1) {
-                    await api.undo(historySeqs[index]);
+                    await api.undo(historySeqs[index], project.id);
                   }
                   bumpRefresh();
                   reloadDetail(true);
@@ -1324,12 +1350,13 @@ export function WorkbenchPage({
             : undefined,
       });
     } catch (error) {
+      task.fail(error);
       notify({ tone: "danger", title: "批量打标失败", message: normalizeError(error).message });
     } finally {
       try {
         // 无论常驻加载是否成功都清理一次：超时的 begin 可能在后台晚到并回填会话。
         // 释放最多等 4 秒，超时也不能让批次入口一直停在“运行中”。
-        await Promise.race([api.taggerBatchEnd().catch(() => undefined), delay(4000)]);
+        await Promise.race([api.taggerBatchEnd(project.id).catch(() => undefined), delay(4000)]);
       } catch {
         // 释放失败不覆盖批次结果；下次开始时也会清理残留会话。
       }
@@ -1394,7 +1421,7 @@ export function WorkbenchPage({
     for (let next = index + direction; next >= 0 && next < sequence.length; next += direction) {
       const id = sequence[next];
       const summary = filmSummaries[id];
-      if (summary?.status === "excluded") continue;
+      if (workspace === "crop" && summary?.status === "excluded") continue;
       openWorkbench(id);
       return true;
     }
@@ -1471,7 +1498,7 @@ export function WorkbenchPage({
   const reveal = async () => {
     if (!detail) return;
     try {
-      await api.assetReveal(detail.summary.id);
+      await api.assetReveal(detail.summary.id, project.id);
     } catch (error) {
       notify({ tone: "danger", message: normalizeError(error).message });
     }
@@ -1542,7 +1569,7 @@ export function WorkbenchPage({
     ? <DatasetFilterBar className="crop-workbench-filter" />
     : null;
 
-  if (!workbenchId) {
+  if (sequenceError || (!sequencePending && !workbenchId)) {
     return (
       <div className="page">
         {workspace === "crop" ? (
@@ -1553,17 +1580,17 @@ export function WorkbenchPage({
         ) : null}
         {cropFilter}
         <EmptyState
-          icon="workbench"
-          title={S.workbench.noImage}
-          body={S.workbench.noImageBody}
+          icon={sequenceError ? "alert" : "workbench"}
+          title={sequenceError ? "无法更新图片列表" : S.workbench.noImage}
+          body={sequenceError || (filtered ? "试试调整搜索词或筛选条件。" : S.workbench.noImageBody)}
           actions={
             <>
               <button type="button" className="btn primary" onClick={() => navigate("library")}>
                 {S.workbench.openLibrary}
               </button>
-              {sequence.length > 0 ? (
-                <button type="button" className="btn subtle" onClick={() => openWorkbench(sequence[0])}>
-                  打开序列第一张
+              {sequenceError ? (
+                <button type="button" className="btn subtle" onClick={refreshSequence}>
+                  {S.common.retry}
                 </button>
               ) : null}
             </>
@@ -1573,13 +1600,13 @@ export function WorkbenchPage({
     );
   }
 
-  if (loading && !detail) {
+  if (sequencePending || (!detailMatches && !detailInSequence && !loadError)) {
     return (
       <div className="workbench">
         <div className="wb-head">
           <div className="wb-title">
             {workspace === "crop" ? <span className="wb-step-label">裁剪</span> : null}
-            <Spinner /> <span className="small muted">正在载入图片…</span>
+            <Spinner /> <span className="small muted" role="status">{sequencePending ? "正在更新图片列表…" : "正在载入图片…"}</span>
           </div>
         </div>
         {cropFilter}
@@ -1698,38 +1725,31 @@ export function WorkbenchPage({
           )}
           <IconButton icon="info" label={S.workbench.tabs.info} active={sideOpen && activeTab === "info"} onClick={() => openSide("info")} />
           <IconButton icon="refresh" label={S.workbench.refreshSequence} onClick={() => void refreshSequence()} />
-          <IconButton icon="tasks" label={S.nav.tasks} onClick={() => setJobsOpen(true)} />
         </div>
       </div>
 
       {cropFilter}
 
       <div className="wb-mobile-tabs">
-        <button type="button" className={mobileSection === "image" ? "active" : ""} onClick={() => selectMobile("image")}>
-          图片
-        </button>
-        {workspace === "tag" ? (
-          <>
-            <button type="button" className={mobileSection === "info" ? "active" : ""} onClick={() => selectMobile("info")}>
-              统计与词库
-            </button>
-            <button type="button" className={mobileSection === "caption" ? "active" : ""} onClick={() => selectMobile("caption")}>
-              标注
-            </button>
-          </>
-        ) : (
-          <button type="button" className={mobileSection === "crop" ? "active" : ""} onClick={() => selectMobile("crop")}>
-            裁剪
-          </button>
-        )}
+        <Segmented<MobileSection>
+          ariaLabel={workspace === "tag" ? "打标工作区" : "裁剪工作区"}
+          value={mobileSection}
+          onChange={selectMobile}
+          options={[
+            { value: "image", label: "图片" },
+            ...(workspace === "tag"
+              ? [{ value: "info" as const, label: "统计与词库" }, { value: "caption" as const, label: "标注" }]
+              : [{ value: "crop" as const, label: "裁剪" }]),
+          ]}
+        />
       </div>
 
       <div className="wb-body">
         {mobileRailOpen ? <div className="wb-rail-backdrop" onClick={() => setMobileRailOpen(false)} /> : null}
-        <aside className={classNames("wb-asset-rail", mobileRailOpen && "mobile-open")} aria-label="全部图片">
+        <aside className={classNames("wb-asset-rail", mobileRailOpen && "mobile-open")} aria-label={railLabel}>
           <div className="wb-rail-head">
             <div className="wb-rail-heading">
-              <span>全部图片</span>
+              <span>{railLabel}</span>
               <span className="tiny faint">{sequence.length}</span>
             </div>
             {aiTagProgress ? (
@@ -2048,6 +2068,8 @@ export function WorkbenchPage({
             active={active}
             currentId={currentId}
             selectedIds={railSelection}
+            resultIds={sequence}
+            filtered={filtered}
             refreshToken={refreshToken}
             onAddToCurrent={addTagsToCurrent}
             beforeBulk={saveCaptionNow}

@@ -6,7 +6,7 @@ use crate::util;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -135,9 +135,6 @@ pub fn backup(project: &Project, request: &BackupRequest) -> AppResult<BackupRes
                 copied += 1;
             }
             if request.portable {
-                if missing.iter().any(|m| m.contains(root_path.as_str())) && copied == 0 {
-                    // 全部缺失时仍记录映射，便于用户修复
-                }
                 portable_roots.push(serde_json::json!({
                     "oldPath": root_path,
                     "newPath": target_rel,
@@ -375,73 +372,135 @@ pub fn restore(
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "manual acceptance against a real backup archive"]
-    fn restore_example_backup_manual() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("tests")
-            .join("out");
-        let zip = root.join("example-normal.zip");
-        let target = root.join("restore-target");
-        let data_dir = root.join("appdata-restore");
-        if target.exists() {
-            fs::remove_dir_all(&target).expect("clean target");
+    use std::io::Write;
+
+    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/import-set/alpha/a.jpg");
+
+    fn roundtrip(
+        workspace: &Path,
+        portable: bool,
+    ) -> (crate::state::AppState, RestoreResult, PathBuf) {
+        let project = crate::project::create_project(&crate::project::CreateProjectRequest {
+            name: "Backup test".into(),
+            parent_dir: workspace.to_string_lossy().into_owned(),
+            model: "sdxl".into(),
+            template: "character".into(),
+            trigger_word: String::new(),
+            default_caption_mode: "tags".into(),
+        })
+        .expect("project");
+        let hash = util::sha256_bytes(FIXTURE);
+        let filename = "reference.jpg";
+        let reference_root = workspace.join("reference");
+        let (source, root_id) = if portable {
+            fs::create_dir(&reference_root).expect("reference directory");
+            project.conn().execute(
+                "INSERT INTO source_roots(id, path, mode, created_at) VALUES('reference', ?1, 'ref', ?2)",
+                params![reference_root.to_string_lossy(), util::now_iso()],
+            ).expect("source root");
+            (reference_root.join(filename), Some("reference"))
+        } else {
+            (project.originals_dir().join(format!("{hash}.jpg")), None)
+        };
+        fs::write(&source, FIXTURE).expect("fixture image");
+        let collection = crate::project::collections::create(
+            &project,
+            &crate::project::collections::CollectionCreate {
+                name: "Pinned".into(),
+                kind: "manual".into(),
+                query: None,
+                sort: None,
+                target_width: None,
+                target_height: None,
+            },
+        )
+        .expect("collection");
+        {
+            let conn = project.conn();
+            conn.execute(
+                "INSERT INTO assets(id, content_hash, source_root_id, rel_path, original_name,
+                    ext, format, bytes, orig_width, orig_height, norm_width, norm_height,
+                    out_width, out_height, imported_at, sort_index)
+                 VALUES('image', ?1, ?2, ?3, ?3, 'jpg', 'JPEG', ?4, 500, 500, 500, 500, 500, 500, ?5, 1)",
+                params![hash, root_id, filename, FIXTURE.len() as i64, util::now_iso()],
+            ).expect("asset row");
+            conn.execute(
+                "INSERT INTO collection_assets VALUES(?1, 'image')",
+                params![collection.id],
+            )
+            .expect("collection member");
         }
-        let state = crate::state::AppState::new(data_dir, None, None).expect("state");
-        let result = restore(&state, zip.to_str().unwrap(), target.to_str().unwrap()).expect("restore");
-        eprintln!(
-            "restored={} portable={} total={} collections={}",
-            result.restored_path, result.portable, result.project.counts.total, result.project.counts.collections
-        );
-        assert_eq!(result.project.counts.total, 30);
+        let zip = workspace.join("backup.zip");
+        backup(
+            &project,
+            &BackupRequest {
+                dest_path: zip.to_string_lossy().into_owned(),
+                portable,
+            },
+        )
+        .expect("create backup");
+        fs::remove_file(&source).expect("remove test original");
+
+        let target = workspace.join("restored");
+        let state =
+            crate::state::AppState::new(workspace.join("appdata"), None, None).expect("state");
+        let result =
+            restore(&state, zip.to_str().unwrap(), target.to_str().unwrap()).expect("restore");
+        (state, result, source)
+    }
+
+    fn restored_original(state: &crate::state::AppState, result: &RestoreResult) -> PathBuf {
+        assert_eq!(result.project.counts.total, 1);
         assert_eq!(result.project.counts.collections, 1);
-        assert!(!result.portable);
-        assert!(Path::new(&result.restored_path).join("database.sqlite").exists());
+        let project = state.project().expect("restored project");
+        let asset = {
+            let conn = project.conn();
+            let members: i64 = conn
+                .query_row("SELECT COUNT(*) FROM collection_assets", [], |row| {
+                    row.get(0)
+                })
+                .expect("restored collection members");
+            assert_eq!(members, 1);
+            db::get_asset(&conn, "image").expect("restored asset")
+        };
+        let original = project.source_path(&asset).expect("restored source path");
+        assert_eq!(fs::read(&original).expect("restored image"), FIXTURE);
+        original
     }
 
     #[test]
-    #[ignore = "manual acceptance against a real backup archive"]
-    fn portable_backup_roundtrip_manual() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("tests")
-            .join("out");
-        let source = root.join("restore-target").join("Yoyoku 示例项目-恢复");
-        let zip = root.join("example-portable.zip");
-        let target = root.join("restore-portable");
-        let data_dir = root.join("appdata-portable");
-        if target.exists() {
-            fs::remove_dir_all(&target).expect("clean target");
-        }
-        let _ = fs::remove_file(&zip);
-        let state = crate::state::AppState::new(data_dir, None, None).expect("state");
-        let project = state.open_project_path(&source).expect("open source");
-        let made = backup(
-            &project,
-            &BackupRequest {
-                dest_path: zip.to_string_lossy().to_string(),
-                portable: true,
-            },
-        )
-        .expect("portable backup");
-        eprintln!("portable backup files={} missing={} bytes={}", made.files, made.missing.len(), made.bytes);
-        let result = restore(&state, zip.to_str().unwrap(), target.to_str().unwrap()).expect("restore");
-        eprintln!(
-            "portable restored={} portable={} total={}",
-            result.restored_path, result.portable, result.project.counts.total
-        );
+    fn normal_backup_restores_managed_original() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let (state, result, _) = roundtrip(workspace.path(), false);
+        assert!(!result.portable);
+        let root = Path::new(&result.restored_path)
+            .canonicalize()
+            .expect("restored directory");
+        let original = restored_original(&state, &result)
+            .canonicalize()
+            .expect("restored original");
+        assert!(original.starts_with(root.join("originals")));
+    }
+
+    #[test]
+    fn portable_backup_restores_and_relinks_reference() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let (state, result, source) = roundtrip(workspace.path(), true);
         assert!(result.portable);
-        assert_eq!(result.project.counts.total, 30);
-        assert!(Path::new(&result.restored_path).join("portable.json").exists());
+        let root = Path::new(&result.restored_path)
+            .canonicalize()
+            .expect("restored directory");
+        let original = restored_original(&state, &result)
+            .canonicalize()
+            .expect("restored original");
+        assert!(original.starts_with(root.join("sources")));
+        assert!(!source.exists());
     }
 
     #[test]
     fn restore_rejects_parent_traversal_archive() {
-        let root = std::env::temp_dir().join(format!("yoyoku-backup-test-{}", util::short_id(8)));
-        util::ensure_dir(&root).expect("temp dir");
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let root = workspace.path();
         let zip_path = root.join("evil.zip");
         {
             let file = File::create(&zip_path).expect("zip");
@@ -457,6 +516,5 @@ mod tests {
             .expect_err("must reject traversal");
         assert_eq!(error.code, "BACKUP_CORRUPT");
         assert!(!root.join("evil.txt").exists());
-        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -71,7 +71,7 @@ impl Default for JobControl {
 
 pub struct AppState {
     pub data_dir: PathBuf,
-    /// 应用安装根目录。发布版模型统一存放在此目录下的 `models` 文件夹。
+    /// 应用安装根目录，仍用于读入旧版本下载的模型。
     pub install_root: PathBuf,
     pub settings: RwLock<AppSettings>,
     pub recent: RwLock<RecentStore>,
@@ -147,6 +147,14 @@ impl AppState {
             .read()
             .clone()
             .ok_or_else(AppError::no_project)
+    }
+
+    pub fn project_for(&self, expected_id: Option<&str>) -> AppResult<Arc<Project>> {
+        let project = self.project()?;
+        if expected_id.is_some_and(|id| id != project.id) {
+            return Err(AppError::new("PROJECT_CHANGED", "操作所属的项目已关闭或切换。"));
+        }
+        Ok(project)
     }
 
     pub fn set_project(&self, project: Option<Arc<Project>>) {

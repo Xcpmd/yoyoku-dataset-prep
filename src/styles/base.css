@@ -132,18 +132,6 @@ ol {
   white-space: nowrap;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 .hidden {
   display: none !important;
 }
@@ -185,12 +173,6 @@ ol {
     linear-gradient(-45deg, transparent 75%, var(--checker-b) 75%);
   background-size: 18px 18px;
   background-position: 0 0, 0 9px, 9px -9px, -9px 0;
-}
-
-.page-scroll {
-  height: 100%;
-  overflow: auto;
-  overscroll-behavior: contain;
 }
 
 .divider {

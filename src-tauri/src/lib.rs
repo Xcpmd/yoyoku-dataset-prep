@@ -5,6 +5,7 @@ mod db;
 mod error;
 mod exports;
 mod model;
+mod model_download;
 mod project;
 mod state;
 mod tagging;
@@ -293,6 +294,7 @@ pub fn run() {
             commands::assets_ids,
             commands::assets_filter_validate,
             commands::asset_get,
+            commands::asset_color_info,
             commands::asset_update,
             commands::asset_display,
             commands::assets_summaries,
@@ -348,6 +350,7 @@ pub fn run() {
             commands::export_absolute_entry,
             commands::export_open_output,
             commands::jobs_list,
+            commands::jobs_list_recent,
             commands::jobs_clear_finished,
             commands::jobs_pause,
             commands::jobs_resume,

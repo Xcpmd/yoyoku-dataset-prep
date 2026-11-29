@@ -1,4 +1,4 @@
-use crate::db::{self, ASSET_COLUMNS};
+use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::model::*;
 use crate::project::jobs::{self, JobContext, JobOutcome, JobRun};
@@ -1302,6 +1302,9 @@ fn insert_rows(
             item.geometry.scale_ratio
         ],
     )?;
+    if let Some(histogram) = &item.analysis.histogram {
+        super::metrics::store_histogram(conn, &item.asset_id, histogram)?;
+    }
     conn.execute(
         "INSERT INTO transform_revisions(id, asset_id, revision_no, kind, plan_json, plan_hash, source_hash,
             out_width, out_height, crop_ratio, pad_ratio, scale_ratio, created_at)
@@ -1380,20 +1383,6 @@ fn cleanup_prepared(project: &Project, prepared: &PreparedAsset) {
     }
 }
 
-pub fn asset_count(project: &Project) -> i64 {
-    project
-        .conn()
-        .query_row("SELECT COUNT(*) FROM assets", [], |row| row.get(0))
-        .unwrap_or(0)
-}
-
-pub fn query_all(project: &Project) -> AppResult<Vec<db::AssetRow>> {
-    let conn = project.conn();
-    let mut statement = conn.prepare(&format!("SELECT {ASSET_COLUMNS} FROM assets ORDER BY sort_index ASC"))?;
-    let rows = statement.query_map([], db::asset_row)?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
-}
-
 #[cfg(test)]
 mod commit_tests {
     use super::*;
@@ -1422,6 +1411,7 @@ mod commit_tests {
             contrast: 0.2,
             saturation: 0.1,
             colorfulness: 0.3,
+            histogram: None,
         }
     }
 

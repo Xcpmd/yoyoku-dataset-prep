@@ -14,6 +14,7 @@ import {
   type PromptLibrary,
 } from "../../lib/promptDictionary";
 import { Icon } from "../../components/Icon";
+import { CaptionChip } from "../../components/CaptionChip";
 import { modelKindLabel } from "../../lib/modelDescriptions";
 import { Dropdown, MenuItem, MenuLabel, Notice, Segmented, Select, Spinner } from "../../components/ui";
 
@@ -284,9 +285,6 @@ export function CaptionPanel({
   };
 
   const triggerKey = normalizeKey(triggerWord);
-
-  const looksLikeSentence = (value: string) =>
-    value.trim().split(/\s+/).length > 8 || /[.!?。！？]/.test(value);
 
   const removeTagValue = (tag: string) => {
     const nextOrder = tagOrderRef.current.filter((item) => item !== tag);
@@ -619,16 +617,18 @@ export function CaptionPanel({
     const isTrigger = !disabled && triggerKey && normalizeKey(tag) === triggerKey;
     const dropped = dropTarget?.tag === tag;
     return (
-      <span
+      <CaptionChip
         key={`${tag}-${disabled ? "off" : "on"}`}
+        text={tag}
+        translation={tagTranslation(tag)}
+        inactive={disabled}
+        leading={!disabled && phraseView === "sort" ? <Icon name="move" className="sm tag-drag-handle" /> : null}
+        onRemove={() => removeTagValue(tag)}
         data-tag={tag}
         data-tag-index={index}
         className={classNames(
-          "tag",
-          looksLikeSentence(tag) && "sentence",
           selected && "selected",
           isTrigger && "trigger",
-          disabled && "disabled",
           !disabled && phraseView === "sort" && "sortable",
           dragTag === tag && "dragging",
           dropped && dropTarget?.after && "drop-after",
@@ -655,25 +655,7 @@ export function CaptionPanel({
               ? "拖动调整顺序；点击选中；Backspace 删除，Alt + 左右方向键移动"
               : "点击选中；停用后不写入标注文件"
         }
-      >
-        {!disabled && phraseView === "sort" ? <Icon name="move" className="sm tag-drag-handle" /> : null}
-        <span className="tag-text">
-          <span>{tag}</span>
-          {tagTranslation(tag) ? <span className="tag-zh">{tagTranslation(tag)}</span> : null}
-          {disabled ? <span className="tag-state">已停用</span> : null}
-        </span>
-        <button
-          type="button"
-          className="tag-remove"
-          aria-label={`移除 ${tag}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            removeTagValue(tag);
-          }}
-        >
-          <Icon name="x" className="sm" />
-        </button>
-      </span>
+      />
     );
   };
 
@@ -681,33 +663,20 @@ export function CaptionPanel({
     if (!text.trim()) return null;
     const index = tags.length;
     return (
-      <span
+      <CaptionChip
         key="__description"
-        className={classNames(
-          "tag",
-          "sentence",
-          selectedTag === index && "selected",
-        )}
+        text={text.trim()}
+        translation={tagTranslation(text.trim())}
+        sentence
+        className={classNames(selectedTag === index && "selected")}
         onClick={() => setSelectedTag(index)}
         title="自然语言描述会作为一条短语参与翻译与导出"
-      >
-        <span className="tag-text">
-          <span>{text.trim()}</span>
-          {tagTranslation(text.trim()) ? <span className="tag-zh">{tagTranslation(text.trim())}</span> : null}
-        </span>
-        <button
-          type="button"
-          className="tag-remove"
-          aria-label="移除自然语言描述"
-          onClick={(event) => {
-            event.stopPropagation();
-            onChange({ text: "" });
-            setSelectedTag(-1);
-          }}
-        >
-          <Icon name="x" className="sm" />
-        </button>
-      </span>
+        removeLabel="移除自然语言描述"
+        onRemove={() => {
+          onChange({ text: "" });
+          setSelectedTag(-1);
+        }}
+      />
     );
   };
 

@@ -1,4 +1,3 @@
-use crate::caption::finalize_caption;
 use crate::db::{self, AssetRow};
 use crate::error::{AppError, AppResult};
 use crate::model::HistoryEntry;
@@ -332,33 +331,6 @@ pub fn review_reset_on_change(status: &str) -> (&'static str, bool) {
     }
 }
 
-pub fn final_caption_for(project: &Project, asset: &AssetRow) -> AppResult<String> {
-    let conn = project.conn();
-    let (mode, tags_json, text): (String, String, String) = match asset.caption_revision_id.as_deref() {
-        Some(revision_id) => conn.query_row(
-            "SELECT mode, tags_json, text FROM caption_revisions WHERE id = ?1",
-            params![revision_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?,
-        None => (project.default_caption_mode(&conn), "[]".into(), "".into()),
-    };
-    let (trigger_word, trigger_mode): (String, String) = conn.query_row(
-        "SELECT trigger_word, trigger_mode FROM project LIMIT 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    drop(conn);
-    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-    Ok(finalize_caption(
-        &mode,
-        &tags,
-        &text,
-        &trigger_word,
-        &trigger_mode,
-        asset.trigger_disabled,
-    ))
-}
-
 impl Project {
     pub fn default_caption_mode(&self, conn: &rusqlite::Connection) -> String {
         conn.query_row(
@@ -367,10 +339,6 @@ impl Project {
             |row| row.get::<_, String>(0),
         )
         .unwrap_or_else(|_| "tags".into())
-    }
-
-    pub fn now(&self) -> String {
-        util::now_iso()
     }
 
     pub fn require_source(&self, asset: &AssetRow) -> AppResult<std::path::PathBuf> {

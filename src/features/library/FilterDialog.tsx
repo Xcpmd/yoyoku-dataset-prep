@@ -8,7 +8,27 @@ import { emptyFilter } from "../../lib/utils";
 type Group = Extract<FilterExpression, { kind: "group" }>;
 type Rule = Extract<FilterExpression, { kind: "rule" }>;
 type Option = [value: string, label: string];
-type Field = [value: string, label: string, options: "text" | "number" | Option[]];
+type Field = [value: string, label: string, options: "text" | "number" | "levels" | Option[]];
+
+const levelChannels = [
+  { value: "luminance", label: "亮度" },
+  { value: "red", label: "红色（R）" },
+  { value: "green", label: "绿色（G）" },
+  { value: "blue", label: "蓝色（B）" },
+];
+const levelComparisons = [
+  { value: "gt", label: "高于" },
+  { value: "lt", label: "低于" },
+  { value: "gte", label: "至少" },
+  { value: "lte", label: "至多" },
+];
+interface Levels {
+  channel: string;
+  start: number | null;
+  end: number | null;
+  threshold: number | null;
+}
+const defaultLevels: Levels = { channel: "luminance", start: 0, end: 31, threshold: 10 };
 
 const yesNo: Option[] = [["yes", "是"], ["no", "否"]];
 const fields: [string, Field[]][] = [
@@ -49,6 +69,7 @@ const fields: [string, Field[]][] = [
     ["missing", "原图丢失", yesNo],
   ]],
   ["整理与裁剪", [
+    ["levels", "色阶占比", "levels"],
     ["favorite", "已收藏", yesNo],
     ["duplicate", "属于重复组", yesNo],
     ["draft", "有裁剪草稿", yesNo],
@@ -245,6 +266,10 @@ function FilterNode({ node, onChange, onRemove, depth, collectionOptions }: {
         options={definition ? undefined : [{ value: node.field, label: node.field, disabled: true }]}
         onChange={(field) => {
           const choices = field === "collection" ? collectionOptions : definitions[field][2];
+          if (choices === "levels") {
+            onChange({ ...node, field, operator: "gt", value: JSON.stringify(defaultLevels) });
+            return;
+          }
           const operator = choices === "number" ? "gte" : choices === "text" ? "contains" : "is";
           onChange({ ...node, field, operator, value: typeof choices === "string" ? "" : choices[0]?.[0] ?? "" });
         }}
@@ -253,7 +278,7 @@ function FilterNode({ node, onChange, onRemove, depth, collectionOptions }: {
         <Select ariaLabel="比较方式" value={node.operator} options={selectOptions(operators)}
           onChange={(operator) => onChange({ ...node, operator })} />
       ) : null}
-      {typeof options === "string" ? (
+      {options === "levels" ? null : typeof options === "string" ? (
         <input
           className="input gallery-filter-value"
           aria-label="条件值"
@@ -271,6 +296,40 @@ function FilterNode({ node, onChange, onRemove, depth, collectionOptions }: {
       )}
       {negate}
       {remove}
+      {options === "levels" ? <LevelsInputs node={node} onChange={onChange} /> : null}
+    </div>
+  );
+}
+
+function LevelsInputs({ node, onChange }: { node: Rule; onChange: (node: Rule) => void }) {
+  let levels = defaultLevels;
+  try {
+    const parsed = JSON.parse(node.value) as Partial<Levels> | null;
+    if (parsed) levels = { ...defaultLevels, ...parsed };
+  } catch {
+    // 旧集合保存了无效值时仍能打开并编辑。
+  }
+  const update = (patch: Partial<Levels>) => onChange({ ...node, value: JSON.stringify({ ...levels, ...patch }) });
+  return (
+    <div className="gallery-levels-inputs">
+      <Select ariaLabel="色阶通道" options={levelChannels} value={levels.channel} onChange={(channel) => update({ channel })} />
+      <label>
+        起点
+        <input className="input" type="number" min={0} max={255} step={1} value={levels.start ?? ""}
+          onChange={(event) => update({ start: event.target.value === "" ? null : event.target.valueAsNumber })} />
+      </label>
+      <label>
+        终点
+        <input className="input" type="number" min={0} max={255} step={1} value={levels.end ?? ""}
+          onChange={(event) => update({ end: event.target.value === "" ? null : event.target.valueAsNumber })} />
+      </label>
+      <Select ariaLabel="占比比较方式" options={levelComparisons} value={node.operator}
+        onChange={(operator) => onChange({ ...node, operator })} />
+      <label>
+        占比（%）
+        <input className="input" type="number" min={0} max={100} step="any" value={levels.threshold ?? ""}
+          onChange={(event) => update({ threshold: event.target.value === "" ? null : event.target.valueAsNumber })} />
+      </label>
     </div>
   );
 }

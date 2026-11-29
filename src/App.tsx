@@ -4,7 +4,7 @@ import { ProjectsPage } from "./features/projects/ProjectsPage";
 import { ProjectShell } from "./app/ProjectShell";
 import { Icon } from "./components/Icon";
 import { WindowControls } from "./components/WindowControls";
-import { ModelDownloadDock } from "./components/ModelDownloadDock";
+import { JobsDrawer } from "./app/JobsDrawer";
 
 function BootScreen({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
@@ -62,7 +62,7 @@ export default function App() {
           <div className="app-content">
             <AppInner />
           </div>
-          <ModelDownloadDock />
+          <JobsDrawer />
         </div>
       </RootProvider>
     </ToastProvider>

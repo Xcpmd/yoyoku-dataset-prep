@@ -1,11 +1,10 @@
 use crate::db::{self, meta_get, meta_set};
 use crate::error::{AppError, AppResult};
-use crate::model::{AppSettings, ProjectCounts, ProjectInfo, StorageStats};
+use crate::model::{ProjectCounts, ProjectInfo, StorageStats};
 use crate::util;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 pub mod asset_filter;
 pub mod assets;
@@ -104,6 +103,10 @@ impl Project {
         self.cache_dir().join("previews")
     }
 
+    pub fn color_cache_dir(&self) -> PathBuf {
+        self.cache_dir().join("color")
+    }
+
     pub fn staging_dir(&self) -> PathBuf {
         self.root.join("staging")
     }
@@ -114,10 +117,6 @@ impl Project {
 
     pub fn backups_dir(&self) -> PathBuf {
         self.root.join("backups")
-    }
-
-    pub fn info(&self) -> AppResult<ProjectInfo> {
-        project_info(self)
     }
 
     pub fn source_path(&self, asset: &db::AssetRow) -> AppResult<PathBuf> {
@@ -667,11 +666,3 @@ pub fn storage_stats(project: &Project) -> AppResult<StorageStats> {
         cache_files: util::count_files(&project.cache_dir()),
     })
 }
-
-pub fn apply_app_defaults_to_project(conn: &Connection, settings: &AppSettings) -> AppResult<()> {
-    // 基础模型/分辨率只由项目自身设置决定；这里保留接口用于未来同步应用级偏好。
-    let _ = (conn, settings);
-    Ok(())
-}
-
-pub type SharedProject = Arc<Project>;

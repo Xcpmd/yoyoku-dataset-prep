@@ -96,7 +96,12 @@ export function InlineCropCard({
   useEffect(() => {
     const element = stageRef.current;
     if (!element) return;
-    const update = () => setStageSize({ width: element.clientWidth, height: element.clientHeight });
+    const update = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      if (!width || !height) return;
+      setStageSize((current) => current.width === width && current.height === height ? current : { width, height });
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -277,7 +282,7 @@ export function InlineCropCard({
 
   return (
     <article
-      className={classNames("crop-board-card inline-crop-card", selected && "selected")}
+      className={classNames("crop-board-card", selected && "selected")}
       onPointerEnter={() => {
         // 悬停即后台预热大图；真正拖动/选中时不用再等一次磁盘解码。
         if (!highResReady) void warmImage(source);
@@ -379,9 +384,11 @@ export function InlineCropCard({
       </div>
       <div className="crop-board-meta">
         <span className="crop-board-name" title={asset.name}>{asset.name}</span>
-        <span className="tiny faint">
-          {saving ? <><Spinner /> 保存中…</> : savedFlash ? <><Icon name="check" className="sm" /> 已保存</> : ""}
-        </span>
+        {saving || savedFlash ? (
+          <span className="crop-board-save-state tiny faint">
+            {saving ? <>...</> : <Icon name="check" className="sm" />}
+          </span>
+        ) : null}
       </div>
     </article>
   );

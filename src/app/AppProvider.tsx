@@ -4,25 +4,16 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { api } from "../lib/api";
-import type { AppInfo, AppSettings, ModelDownloadProgress, ProjectInfo, RecentProject } from "../lib/types";
+import { api, normalizeError } from "../lib/api";
+import type { AppInfo, AppSettings, JobInfo, ModelDownloadProgress, ProjectInfo, RecentProject } from "../lib/types";
 import { useToast } from "../components/ui";
 import { listen } from "@tauri-apps/api/event";
 import { formatBytes } from "../lib/utils";
-
-export interface ModelDownloadTask {
-  modelId: string;
-  name: string;
-  status: "running" | "done" | "error";
-  file: string;
-  downloaded: number;
-  total: number;
-  percent: number;
-  error?: string;
-}
+import { setTaskProject, startTask } from "../lib/tasks";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
@@ -56,9 +47,11 @@ interface RootContextValue {
   bootError: string | null;
   retryBoot: () => void;
   notify: ReturnType<typeof useToast>["push"];
-  modelDownloads: ModelDownloadTask[];
+  jobsOpen: boolean;
+  setJobsOpen: (open: boolean) => void;
+  nativeTasks: JobInfo[];
+  reloadNativeTasks: () => Promise<void>;
   startModelDownload: (modelId: string, name: string) => void;
-  dismissModelDownload: (modelId: string) => void;
   modelRevision: number;
 }
 
@@ -111,7 +104,12 @@ export function RootProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [bootAttempt, setBootAttempt] = useState(0);
-  const [modelDownloads, setModelDownloads] = useState<ModelDownloadTask[]>([]);
+  const activeModelDownloads = useRef(new Map<string, ReturnType<typeof startTask>>());
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const [nativeTasks, setNativeTasks] = useState<JobInfo[]>([]);
+  const nativeLoad = useRef(0);
+  const nativeEventSequence = useRef(0);
+  const nativeEventVersions = useRef(new WeakMap<JobInfo, number>());
   const [modelRevision, setModelRevision] = useState(0);
 
   useEffect(() => {
@@ -160,74 +158,74 @@ export function RootProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const reloadNativeTasks = useCallback(async () => {
+    const request = ++nativeLoad.current;
+    const before = nativeEventSequence.current;
+    const rows = await api.recentJobs();
+    if (request !== nativeLoad.current) return;
+    setNativeTasks((current) => {
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      for (const row of current) {
+        if ((nativeEventVersions.current.get(row) ?? 0) > before &&
+            row.updatedAt >= (byId.get(row.id)?.updatedAt ?? "")) {
+          byId.set(row.id, row);
+        }
+      }
+      return [...byId.values()];
+    });
+  }, []);
+
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
-    listen<ModelDownloadProgress>("model:download-progress", (event) => {
-      const progress = event.payload;
-      setModelDownloads((current) =>
-        current.map((task) =>
-          task.modelId === progress.modelId
-            ? {
-                ...task,
-                file: progress.file,
-                downloaded: progress.downloaded,
-                total: progress.total,
-                percent: progress.percent,
-              }
-            : task,
-        ),
-      );
-    })
-      .then((dispose) => {
-        if (disposed) dispose();
-        else unlisten = dispose;
-      })
-      .catch(() => undefined);
+    const unlisteners: (() => void)[] = [];
+    const register = (result: Promise<() => void>) => {
+      void result.then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      }).catch(() => undefined);
+    };
+    register(listen<JobInfo>("job:update", ({ payload }) => {
+      if (disposed) return;
+      nativeEventVersions.current.set(payload, ++nativeEventSequence.current);
+      setNativeTasks((current) => {
+        const previous = current.find((task) => task.id === payload.id);
+        if (previous && previous.updatedAt > payload.updatedAt) return current;
+        return [payload, ...current.filter((task) => task.id !== payload.id)];
+      });
+    }));
+    register(listen<ModelDownloadProgress>("model:download-progress", ({ payload }) => {
+      if (disposed) return;
+      const task = activeModelDownloads.current.get(payload.modelId);
+      task?.update({
+        phase: payload.file,
+        progress: payload.percent / 100,
+        result: { downloadedBytes: payload.downloaded, totalBytes: payload.total },
+      }, false);
+    }));
     return () => {
       disposed = true;
-      unlisten?.();
+      unlisteners.forEach((unlisten) => unlisten());
     };
   }, []);
 
   const startModelDownload = useCallback(
     (modelId: string, name: string) => {
-      setModelDownloads((current) => [
-        ...current.filter((task) => task.modelId !== modelId),
-        { modelId, name, status: "running", file: "", downloaded: 0, total: 0, percent: 0 },
-      ]);
-      push({ message: `${name} 已转入后台下载` });
-      api
-        .downloadModel(modelId)
-        .then((result) => {
-          setModelDownloads((current) =>
-            current.map((task) =>
-              task.modelId === modelId
-                ? { ...task, status: "done", file: "", percent: 100, downloaded: result.bytes, total: result.bytes }
-                : task,
-            ),
-          );
-          setModelRevision((value) => value + 1);
-          push({
-            tone: "success",
-            title: "模型下载完成",
-            message: `${name} · ${formatBytes(result.bytes)}`,
-          });
-        })
-        .catch((error) => {
-          const message = error instanceof Error ? error.message : String(error);
-          setModelDownloads((current) =>
-            current.map((task) => (task.modelId === modelId ? { ...task, status: "error", error: message } : task)),
-          );
-          push({ tone: "danger", title: "模型下载失败", message });
-        });
+      if (activeModelDownloads.current.has(modelId)) return;
+      const task = startTask("model-download", `下载 ${name}`, { global: true, model: { id: modelId, name } });
+      activeModelDownloads.current.set(modelId, task);
+      push({ message: "已开始下载模型", actionLabel: "查看任务", onAction: () => setJobsOpen(true) });
+      api.downloadModel(modelId).then((result) => {
+        task.complete({ result: { downloadedBytes: result.bytes, totalBytes: result.bytes } });
+        setModelRevision((value) => value + 1);
+        push({ tone: "success", title: "模型下载完成", message: `${name} · ${formatBytes(result.bytes)}` });
+      }).catch((error) => {
+        const message = normalizeError(error).message;
+        task.fail(new Error(message));
+        push({ tone: "danger", title: "模型下载失败", message, actionLabel: "查看任务", onAction: () => setJobsOpen(true) });
+      }).finally(() => activeModelDownloads.current.delete(modelId));
     },
     [push],
   );
-
-  const dismissModelDownload = useCallback((modelId: string) => {
-    setModelDownloads((current) => current.filter((task) => task.modelId !== modelId));
-  }, []);
 
   const updateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
@@ -253,6 +251,7 @@ export function RootProvider({ children }: { children: ReactNode }) {
   );
 
   const adoptProject = useCallback((info: ProjectInfo) => {
+    setTaskProject(info);
     setProject(info);
     setRecents((current) => {
       const existing = current.find((entry) => entry.id === info.id);
@@ -283,7 +282,7 @@ export function RootProvider({ children }: { children: ReactNode }) {
   const refreshProject = useCallback(async () => {
     try {
       const info = await api.getProject();
-      setProject(info);
+      setProject((current) => current?.id === info.id ? info : current);
     } catch {
       // project may have been closed
     }
@@ -295,6 +294,7 @@ export function RootProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
+    setTaskProject(null);
     setProject(null);
     await reloadRecents();
   }, [reloadRecents]);
@@ -340,9 +340,12 @@ export function RootProvider({ children }: { children: ReactNode }) {
       closeProject,
       pingWorker,
       ready,
-      modelDownloads,
+      setJobsOpen,
+      jobsOpen,
+      nativeTasks,
+      reloadNativeTasks,
       startModelDownload,
-      dismissModelDownload,
+
       modelRevision,
       bootError,
       retryBoot: () => setBootAttempt((attempt) => attempt + 1),
@@ -362,9 +365,11 @@ export function RootProvider({ children }: { children: ReactNode }) {
       ready,
       bootError,
       push,
-      modelDownloads,
+      jobsOpen,
+      nativeTasks,
+      reloadNativeTasks,
       startModelDownload,
-      dismissModelDownload,
+
       modelRevision,
     ],
   );

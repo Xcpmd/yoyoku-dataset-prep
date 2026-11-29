@@ -15,6 +15,8 @@ export type LibraryView = "grid" | "list";
 export interface OpenWorkbenchOptions {
   sequence?: string[];
   label?: string;
+  singleCrop?: boolean;
+  destination?: "tag";
 }
 
 export interface ProjectContextValue {
@@ -45,6 +47,8 @@ export interface ProjectContextValue {
 
   sequence: string[];
   sequenceLabel: string;
+  sequencePending: boolean;
+  sequenceError: string | null;
   refreshSequence: () => void;
 
   workbenchId: string | null;
@@ -60,7 +64,6 @@ export interface ProjectContextValue {
 
   jobs: JobInfo[];
   reloadJobs: () => Promise<void>;
-  jobsOpen: boolean;
   setJobsOpen: (open: boolean) => void;
 
   paletteOpen: boolean;

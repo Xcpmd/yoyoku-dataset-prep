@@ -9,17 +9,6 @@ import type {
 
 export const ASSET_BASE = "http://ykasset.localhost";
 
-export function thumbUrl(asset: Pick<AssetSummary, "id" | "thumbVersion">): string {
-  return `${ASSET_BASE}/thumb/${asset.id}/${asset.thumbVersion}`;
-}
-
-/** 未裁切的原图缩略图，用于导入页图库与检查器完整显示。 */
-export function sourceThumbUrl(
-  asset: Pick<AssetSummary, "id" | "displayVersion">,
-): string {
-  return `${ASSET_BASE}/thumb/${asset.id}/source-${asset.displayVersion}`;
-}
-
 /** 图库网格使用的 256 px 原图缩略图，减少首屏解码与传输。 */
 export function gridThumbUrl(
   asset: Pick<AssetSummary, "id" | "displayVersion">,
@@ -40,10 +29,6 @@ export function lowThumbRaw(assetId: string, version: string): string {
 
 export function lowSourceThumbRaw(assetId: string, displayVersion: string): string {
   return `${ASSET_BASE}/thumb/${assetId}/low-source-${displayVersion}`;
-}
-
-export function thumbUrlRaw(assetId: string, version: string): string {
-  return `${ASSET_BASE}/thumb/${assetId}/${version}`;
 }
 
 export function displayUrl(assetId: string, version: string): string {
@@ -138,16 +123,6 @@ export function shortPath(path: string, max = 48): string {
   const parts = path.replace(/\\/g, "/").split("/");
   if (parts.length <= 2) return `${path.slice(0, max - 1)}…`;
   return `…/${parts.slice(-2).join("/")}`;
-}
-
-export function fileName(path: string): string {
-  return path.replace(/\\/g, "/").split("/").pop() || path;
-}
-
-export function baseName(path: string): string {
-  const name = fileName(path);
-  const index = name.lastIndexOf(".");
-  return index > 0 ? name.slice(0, index) : name;
 }
 
 export function normalizeKey(value: string): string {
@@ -247,43 +222,15 @@ export function filterRuleCount(expression: import("./types").FilterExpression):
   return expression.children.reduce((count, child) => count + filterRuleCount(child), 0);
 }
 
-export function defaultPlan(baseResolution: number): TransformPlan {
-  return {
-    version: 1,
-    rotation: 0,
-    flipH: false,
-    flipV: false,
-    crop: { x: 0, y: 0, w: 1, h: 1 },
-    scaleMode: "preserve",
-    width: null,
-    height: null,
-    longestEdge: baseResolution,
-    allowUpscale: false,
-    resample: "lanczos",
-    background: "#ffffff",
-    fillTransparent: true,
-    color: { brightness: 1, contrast: 1, saturation: 1 },
-    format: "png",
-    quality: 95,
-  };
+export function filterUsesLevels(expression: AssetFilter["expression"]): boolean {
+  if (!expression) return false;
+  return expression.kind === "rule" ? expression.field === "levels" : expression.children.some(filterUsesLevels);
 }
 
 export function projectBaseResolution(project: ProjectInfo | null): number {
   const resolution = project?.settings?.resolution;
   if (Array.isArray(resolution) && typeof resolution[0] === "number") return resolution[0];
   return project?.model === "sd15" ? 512 : 1024;
-}
-
-export function planFromProject(project: ProjectInfo | null): TransformPlan {
-  const stored = project?.settings?.processing as Partial<TransformPlan> | undefined;
-  const base = defaultPlan(projectBaseResolution(project));
-  if (!stored) return base;
-  return {
-    ...base,
-    ...stored,
-    crop: { ...base.crop, ...(stored.crop || {}) },
-    color: { ...base.color, ...(stored.color || {}) },
-  };
 }
 
 export function sanitizePlan(plan: TransformPlan): TransformPlan {
@@ -373,20 +320,6 @@ export function computeGeometry(
   };
 }
 
-/* 旋转/翻转时把裁剪矩形映射到新坐标系 */
-export function rotateCrop(crop: CropRect, clockwise: boolean): CropRect {
-  if (clockwise) {
-    return { x: 1 - (crop.y + crop.h), y: crop.x, w: crop.h, h: crop.w };
-  }
-  return { x: crop.y, y: 1 - (crop.x + crop.w), w: crop.h, h: crop.w };
-}
-
-export function flipCrop(crop: CropRect, horizontal: boolean): CropRect {
-  return horizontal
-    ? { ...crop, x: 1 - (crop.x + crop.w) }
-    : { ...crop, y: 1 - (crop.y + crop.h) };
-}
-
 export const ASPECT_PRESETS: { label: string; value: number | null }[] = [
   { label: "自由", value: null },
   { label: "1:1", value: 1 },
@@ -415,11 +348,6 @@ export function applyAspect(crop: CropRect, aspect: number | null, center = true
   x = Math.min(Math.max(x, 0), 1 - w);
   y = Math.min(Math.max(y, 0), 1 - h);
   return { x, y, w, h };
-}
-
-export function shortTrigger(text: string, trigger: string): boolean {
-  if (!trigger.trim()) return false;
-  return normalizeKey(text).includes(normalizeKey(trigger));
 }
 
 export function isEditableElement(target: EventTarget | null): boolean {
@@ -455,34 +383,6 @@ export function clamp(value: number, min: number, max: number): number {
 
 export function classNames(...values: (string | false | null | undefined)[]): string {
   return values.filter(Boolean).join(" ");
-}
-
-export function debounce<T extends (...args: any[]) => void>(fn: T, delay: number) {
-  let timer: number | undefined;
-  const wrapped = (...args: Parameters<T>) => {
-    if (timer) window.clearTimeout(timer);
-    timer = window.setTimeout(() => fn(...args), delay);
-  };
-  wrapped.cancel = () => {
-    if (timer) window.clearTimeout(timer);
-  };
-  return wrapped;
-}
-
-export function uniqueName(existing: string[], base: string): string {
-  const set = new Set(existing.map((name) => name.toLowerCase()));
-  if (!set.has(base.toLowerCase())) return base;
-  for (let index = 2; index < 1000; index += 1) {
-    const candidate = `${base} ${index}`;
-    if (!set.has(candidate.toLowerCase())) return candidate;
-  }
-  return `${base} ${Date.now()}`;
-}
-
-export function splitLabel(split: string | null | undefined): string {
-  if (split === "train") return "训练";
-  if (split === "val") return "验证";
-  return "未分配";
 }
 
 export function finalizeCaptionLocal(

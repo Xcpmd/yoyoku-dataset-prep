@@ -3,7 +3,7 @@ import { api, normalizeError } from "../../lib/api";
 import type { ScanPreview, ScanRequest } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
 import { S } from "../../lib/strings";
-import { classNames, formatBytes, formatNumber, shortPath } from "../../lib/utils";
+import { formatBytes, formatNumber, shortPath } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
 import { Badge, Field, Modal, Notice, Segmented, Select, Spinner, Toggle } from "../../components/ui";
 
@@ -29,7 +29,7 @@ function sourceLabel(path: string): string {
 }
 
 export function ImportDialog({ open, initialPaths, onClose }: Props) {
-  const { project, notify, reloadJobs, setJobsOpen, bumpRefresh, collections, reloadCollections } = useProject();
+  const { notify, reloadJobs, setJobsOpen, bumpRefresh, collections, reloadCollections } = useProject();
   const [paths, setPaths] = useState<string[]>([]);
   const [recursive, setRecursive] = useState(true);
   const [mode, setMode] = useState<"copy" | "reference">("copy");
@@ -215,16 +215,13 @@ export function ImportDialog({ open, initialPaths, onClose }: Props) {
       open={open}
       onClose={() => !starting && !scanning && onClose()}
       title={S.importDialog.title}
-      subtitle={S.importDialog.dropBody}
       width="xwide"
       closeOnBackdrop={!scanning && !starting}
       footer={
         <>
-          <div className="left hint import-foot-note">{S.importDialog.preserveNote}</div>
           <button type="button" className="btn ghost" onClick={onClose} disabled={starting}>
             {S.common.cancel}
           </button>
-          {primaryMode === "rescan" ? <span className="tiny faint">需重新扫描</span> : null}
           <button
             type="button"
             className="btn primary import-foot-primary"
@@ -283,7 +280,7 @@ export function ImportDialog({ open, initialPaths, onClose }: Props) {
                   <button
                     type="button"
                     className="x"
-                    aria-label="移除路径"
+                    aria-label={`移除 ${sourceLabel(path)}`}
                     onClick={() => {
                       const next = paths.filter((item) => item !== path);
                       scanSeq.current += 1;
@@ -406,10 +403,7 @@ export function ImportDialog({ open, initialPaths, onClose }: Props) {
           </div>
         ) : preview && summary ? (
           <div className="stack" style={{ gap: 14 }}>
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <div className="section-title">{S.importDialog.summary}</div>
-              <span className="hint">{formatNumber(candidates)} 张可导入</span>
-            </div>
+            <div className="section-title">{S.importDialog.summary}</div>
             <div className="count-strip">
               <div className="count-tile">
                 <div className="k">{S.importDialog.candidates}</div>
@@ -538,9 +532,7 @@ export function ImportDialog({ open, initialPaths, onClose }: Props) {
               </details>
             ) : null}
           </div>
-        ) : (
-          <Notice tone="info">{S.importDialog.nothingSelected}</Notice>
-        )}
+        ) : null}
       </div>
     </Modal>
   );

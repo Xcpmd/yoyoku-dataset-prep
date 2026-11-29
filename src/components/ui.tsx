@@ -7,7 +7,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentPropsWithoutRef,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
@@ -17,17 +19,18 @@ export function Spinner({ size, className }: { size?: "lg"; className?: string }
   return <span className={classNames("spinner", size === "lg" && "lg", className)} aria-hidden />;
 }
 
-export function Progress({ value, danger }: { value: number; danger?: boolean }) {
-  const percent = Math.round(Math.min(Math.max(value, 0), 1) * 100);
+export function Progress({ value, danger, label }: { value?: number; danger?: boolean; label?: string }) {
+  const percent = value === undefined ? undefined : Math.round(Math.min(Math.max(value, 0), 1) * 100);
   return (
     <div
-      className={classNames("progress", danger && "danger")}
+      className={classNames("progress", danger && "danger", percent === undefined && "indeterminate")}
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
     >
-      <span style={{ width: `${percent}%` }} />
+      <span style={percent === undefined ? undefined : { width: `${percent}%` }} />
     </div>
   );
 }
@@ -75,6 +78,52 @@ export function Field({
       {label ? <span className="label">{label}</span> : null}
       {children}
       {error ? <span className="error-text">{error}</span> : hint ? <span className="hint">{hint}</span> : null}
+    </div>
+  );
+}
+
+type SearchFieldProps = Omit<ComponentPropsWithoutRef<"input">, "type" | "className" | "onChange" | "value"> & {
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+  children?: ReactNode;
+  inputRef?: RefObject<HTMLInputElement | null>;
+};
+
+export function SearchField({ value, onChange, className, children, inputRef, ...inputProps }: SearchFieldProps) {
+  const fallbackRef = useRef<HTMLInputElement>(null);
+  const ref = inputRef ?? fallbackRef;
+
+  return (
+    <div className={classNames("search-box", "search-field", className)}>
+      <Icon name="search" className="sm search-leading-icon" />
+      <input
+        {...inputProps}
+        ref={ref}
+        type="search"
+        className="input"
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
+      {value || children ? (
+        <div className="search-actions">
+          {value ? (
+            <button
+              type="button"
+              className="search-clear"
+              aria-label="清除搜索"
+              title="清除搜索"
+              onClick={() => {
+                onChange("");
+                ref.current?.focus();
+              }}
+            >
+              <Icon name="x" className="sm" />
+            </button>
+          ) : null}
+          {children}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -151,6 +200,7 @@ export function IconButton({
       type="button"
       className={classNames("btn icon", size === "sm" && "sm", active && "active", className)}
       aria-label={label}
+      aria-pressed={active}
       title={label}
       onClick={onClick}
       disabled={disabled}
@@ -213,6 +263,7 @@ export function Modal({
   width,
   closeOnBackdrop = true,
   initialFocus,
+  className,
 }: {
   open: boolean;
   onClose: () => void;
@@ -223,6 +274,7 @@ export function Modal({
   width?: "wide" | "xwide" | "sm";
   closeOnBackdrop?: boolean;
   initialFocus?: string;
+  className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -244,13 +296,15 @@ export function Modal({
       }, 20),
     );
     const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      const backdrops = document.querySelectorAll(".modal-backdrop");
+      if (ref.current?.parentElement !== backdrops[backdrops.length - 1]) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         event.preventDefault();
         closeRef.current();
         return;
       }
-      if (event.key !== "Tab") return;
       const root = ref.current;
       if (!root) return;
       const focusable = Array.from(
@@ -290,7 +344,7 @@ export function Modal({
       }}
     >
       <div
-        className={classNames("modal", width === "wide" && "wide", width === "xwide" && "xwide")}
+          className={classNames("modal", width === "wide" && "wide", width === "xwide" && "xwide", className)}
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === "string" ? title : undefined}
@@ -450,11 +504,13 @@ export function Dropdown({
   children,
   align = "start",
   width = 240,
+  className,
 }: {
   renderTrigger: (toggle: () => void, open: boolean) => ReactNode;
   children: (close: () => void) => ReactNode;
   align?: "start" | "end";
   width?: number;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top?: number; bottom?: number; left: number; maxHeight: number }>({
@@ -464,6 +520,14 @@ export function Dropdown({
   const anchorRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
+  const restoreFocus = useCallback(() => {
+    anchorRef.current?.querySelector<HTMLElement>("button, [href], [tabindex]")?.focus({ preventScroll: true });
+  }, []);
+  const selectAndClose = useCallback(() => {
+    close();
+    restoreFocus();
+  }, [close, restoreFocus]);
+
   const toggle = useCallback(() => {
     setOpen((current) => {
       if (current) return false;
@@ -479,13 +543,13 @@ export function Dropdown({
           setPosition({
             bottom: window.innerHeight - rect.top + 6,
             left,
-            maxHeight: Math.max(180, Math.min(spaceAbove, 560)),
+            maxHeight: Math.min(spaceAbove, 560),
           });
         } else {
           setPosition({
             top: rect.bottom + 6,
             left,
-            maxHeight: Math.max(180, Math.min(spaceBelow, 560)),
+            maxHeight: Math.min(spaceBelow, 560),
           });
         }
       }
@@ -505,23 +569,30 @@ export function Dropdown({
       close();
     };
     const onKey = (event: KeyboardEvent) => {
+      const focused = document.activeElement;
+      if (!menuRef.current?.contains(focused) && !anchorRef.current?.contains(focused)) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
-        close();
+        selectAndClose();
+      } else if (event.key === "Tab") {
+        selectAndClose();
       }
     };
     document.addEventListener("pointerdown", onPointer, true);
-    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", selectAndClose);
     const timer = window.setTimeout(() => {
-      const first = menuRef.current?.querySelector<HTMLElement>(".menu-item");
-      first?.focus();
+      const first = menuRef.current?.querySelector<HTMLElement>(".menu-item:not([disabled])");
+      (first || menuRef.current)?.focus({ preventScroll: true });
     }, 20);
     return () => {
       document.removeEventListener("pointerdown", onPointer, true);
-      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", selectAndClose);
       window.clearTimeout(timer);
     };
-  }, [open, close]);
+  }, [open, close, selectAndClose]);
 
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -540,7 +611,7 @@ export function Dropdown({
 
   return (
     <>
-      <span ref={anchorRef} style={{ display: "inline-flex" }}>
+      <span ref={anchorRef} className={classNames("dropdown-anchor", className)}>
         {renderTrigger(toggle, open)}
       </span>
       {open
@@ -549,6 +620,7 @@ export function Dropdown({
               className="menu"
               ref={menuRef}
               role="menu"
+              tabIndex={-1}
               style={{
                 position: "fixed",
                 top: position.top,
@@ -561,7 +633,7 @@ export function Dropdown({
               }}
               onKeyDown={onMenuKeyDown}
             >
-              {children(close)}
+              {children(selectAndClose)}
             </div>,
             document.body,
           )
@@ -800,18 +872,24 @@ export function MenuItem({
   onClick,
   danger,
   disabled,
+  active,
   hint,
+  submenu,
 }: {  icon?: IconName;
   children: ReactNode;
   onClick?: () => void;
   danger?: boolean;
   disabled?: boolean;
+  active?: boolean;
   hint?: ReactNode;
+  submenu?: boolean;
 }) {
   return (
     <button
       type="button"
       role="menuitem"
+      aria-haspopup={submenu ? "menu" : undefined}
+      aria-current={active ? "page" : undefined}
       className={classNames("menu-item", danger && "danger")}
       onClick={onClick}
       disabled={disabled}

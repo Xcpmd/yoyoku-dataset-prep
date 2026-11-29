@@ -11,7 +11,7 @@ import {
 } from "../../lib/promptDictionary";
 import { classNames } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
-import { Notice, Select, Spinner } from "../../components/ui";
+import { SearchField, Notice, Select, Spinner } from "../../components/ui";
 
 type BulkAction = "add" | "remove" | "rename";
 type StatusScope = "stats" | "library";
@@ -26,6 +26,8 @@ interface Props {
   active: boolean;
   currentId: string | null;
   selectedIds: string[];
+  resultIds: string[];
+  filtered: boolean;
   refreshToken: number;
   onAddToCurrent: (tags: string[]) => Promise<"added" | "exists" | "failed">;
   beforeBulk: () => Promise<boolean>;
@@ -59,6 +61,8 @@ export function TagAssist({
   active,
   currentId,
   selectedIds,
+  resultIds,
+  filtered,
   refreshToken,
   onAddToCurrent,
   beforeBulk,
@@ -69,7 +73,7 @@ export function TagAssist({
   const [libraryOpen, setLibraryOpen] = useState(readLibraryOpen);
   const [assistTab, setAssistTab] = useState<"stats" | "library">("stats");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const [totals, setTotals] = useState<TagTotalsResult | null>(null);
+  const [loadedTotals, setLoadedTotals] = useState<{ ids: string[]; result: TagTotalsResult } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [localRevision, setLocalRevision] = useState(0);
@@ -105,8 +109,9 @@ export function TagAssist({
   const dropTargetRef = useRef<"current" | "selection" | null>(null);
   const dropElRef = useRef<HTMLElement | null>(null);
 
-  const scopeKey = useMemo(() => selectedIds.join("\u0000"), [selectedIds]);
   const scoped = selectedIds.length > 0;
+  const statsIds = scoped ? selectedIds : resultIds;
+  const totals = loadedTotals?.ids === statsIds ? loadedTotals.result : null;
   // 默认 1440 窗口放不下「素材栏 + 标注 + 两列辅助」，收成一列用页签切换。
   const compact = viewportWidth < 1760;
 
@@ -132,7 +137,11 @@ export function TagAssist({
 
   useEffect(() => {
     statsListRef.current?.scrollTo({ top: 0 });
-  }, [scopeKey]);
+    editRef.current = null;
+    draftRef.current = null;
+    setEditingTag(null);
+    setDraftOpen(false);
+  }, [statsIds]);
 
   useEffect(() => {
     libListRef.current?.scrollTo({ top: 0 });
@@ -156,14 +165,14 @@ export function TagAssist({
   }, [project.id]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || statsIds.length === 0) return;
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
     api
-      .captionTagTotals(selectedIds)
+      .captionTagTotals(statsIds)
       .then((result) => {
-        if (!cancelled) setTotals(result);
+        if (!cancelled) setLoadedTotals({ ids: statsIds, result });
       })
       .catch((error) => {
         if (!cancelled) setLoadError(normalizeError(error).message);
@@ -174,8 +183,7 @@ export function TagAssist({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, scopeKey, refreshToken, localRevision]);
+  }, [active, statsIds, refreshToken, localRevision]);
 
   const totalByKey = useMemo(() => {
     const map = new Map<string, TagTotalEntry>();
@@ -253,7 +261,7 @@ export function TagAssist({
       options: { assetIds: string[]; from?: string; to?: string; tags?: string[] },
       scope: StatusScope,
     ) => {
-      if (bulkBusyRef.current) return;
+      if (options.assetIds.length === 0 || bulkBusyRef.current) return;
       bulkBusyRef.current = true;
       setBulkBusy(true);
       try {
@@ -333,7 +341,7 @@ export function TagAssist({
       return;
     }
     if (next !== current.tag) {
-      void runBulk("rename", { assetIds: selectedIds, from: current.tag, to: next }, "stats");
+      void runBulk("rename", { assetIds: statsIds, from: current.tag, to: next }, "stats");
     }
   };
 
@@ -341,7 +349,7 @@ export function TagAssist({
     editRef.current = null;
     setEditingTag(null);
     setEditValue("");
-    void runBulk("remove", { assetIds: selectedIds, tags: [tag] }, "stats");
+    void runBulk("remove", { assetIds: statsIds, tags: [tag] }, "stats");
   };
 
   const settleDraft = (commit: boolean) => {
@@ -356,7 +364,7 @@ export function TagAssist({
       report("已全部包含", "stats");
       return;
     }
-    void runBulk("add", { assetIds: selectedIds, tags: [value] }, "stats");
+    void runBulk("add", { assetIds: statsIds, tags: [value] }, "stats");
   };
 
   const addEntryToCurrent = useCallback(
@@ -380,14 +388,13 @@ export function TagAssist({
     [currentBusy, currentId, onAddToCurrent, report],
   );
 
-  const addEntryTo = (entry: PromptLibraryEntry, scope: "current" | "selection" | "all") => {
+  const addEntryTo = (entry: PromptLibraryEntry, scope: "current" | "selection" | "results") => {
     setMenu(null);
     if (scope === "current") {
       void addEntryToCurrent(entry);
       return;
     }
-    const assetIds = scope === "all" ? [] : selectedIds;
-    if (scope === "selection" && assetIds.length === 0) return;
+    const assetIds = scope === "results" ? resultIds : selectedIds;
     void runBulk("add", { assetIds, tags: [entry.english] }, "library");
   };
 
@@ -516,7 +523,7 @@ export function TagAssist({
     dropTargetRef.current = null;
   };
 
-  const scopeLabel = scoped ? `已选 ${selectedIds.length}` : `全部 ${targetCount.toLocaleString("zh-CN")}`;
+  const scopeLabel = `${scoped ? "已选" : filtered ? "筛选结果" : "全部"} ${statsIds.length.toLocaleString("zh-CN")}`;
   const libraryVisible = compact ? assistTab === "library" : libraryOpen;
 
   const statsSection = (
@@ -572,7 +579,13 @@ export function TagAssist({
             const zh = zhOf(entry.tag);
             if (editingTag === entry.tag) {
               return (
-                <div className="stat-row editing" key={entry.tag}>
+                <div
+                  className="stat-row editing"
+                  key={entry.tag}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) settleEdit(true);
+                  }}
+                >
                   <input
                     className="stat-input"
                     autoFocus
@@ -583,6 +596,7 @@ export function TagAssist({
                       if (editRef.current) editRef.current.value = event.target.value;
                     }}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
                       if (event.key === "Enter") {
                         event.preventDefault();
                         settleEdit(true);
@@ -591,7 +605,6 @@ export function TagAssist({
                         settleEdit(false);
                       }
                     }}
-                    onBlur={() => settleEdit(true)}
                   />
                   <span className="tiny faint stat-edit-scope" title="仅修改包含此提示词的图片">
                     {entry.count} 张含此词
@@ -602,7 +615,6 @@ export function TagAssist({
                     title={`从 ${scopeLabel} 删除「${entry.tag}」`}
                     aria-label={`删除标签 ${entry.tag}`}
                     disabled={bulkBusy}
-                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => deleteEditing(entry.tag)}
                   >
                     <Icon name="trash" className="sm" />
@@ -704,20 +716,13 @@ export function TagAssist({
         </button>
       ) : null}
       <div className="wb-lib-tools">
-        <div className="search-box wb-lib-search">
-          <Icon name="search" className="sm" />
-          <input
-            className="input"
-            value={libQuery}
-            placeholder="搜索"
-            onChange={(event) => setLibQuery(event.target.value)}
-          />
-          {libQuery ? (
-            <button type="button" className="wb-lib-clear" onClick={() => setLibQuery("")} title="清空">
-              <Icon name="x" className="sm" />
-            </button>
-          ) : null}
-        </div>
+        <SearchField
+          className="wb-lib-search"
+          value={libQuery}
+          placeholder="搜索提示词"
+          aria-label="搜索提示词"
+          onChange={setLibQuery}
+        />
         <Select
           className="wb-lib-cat"
           value={libCategory}
@@ -860,10 +865,10 @@ export function TagAssist({
           </button>
           <button
             type="button"
-            disabled={targetCount === 0}
-            onClick={() => addEntryTo(menu.entry, "all")}
+            disabled={resultIds.length === 0}
+            onClick={() => addEntryTo(menu.entry, "results")}
           >
-            添加至所有图片
+            {filtered ? "添加至筛选结果" : "添加至当前列表"}
           </button>
         </div>
       ) : null}

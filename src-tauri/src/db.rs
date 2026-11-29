@@ -2,7 +2,14 @@ use crate::error::{AppError, AppResult};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
+
+const HISTOGRAM_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS asset_histograms (
+    asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    sample_count INTEGER NOT NULL CHECK (sample_count > 0),
+    bins BLOB NOT NULL
+) WITHOUT ROWID;";
 
 const PROMPT_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS prompt_library (
@@ -301,6 +308,9 @@ pub fn migrate(conn: &mut Connection, backup_dir: &Path) -> AppResult<u32> {
         if version < 4 {
             conn.execute_batch(TAG_STATE_SCHEMA_SQL).map_err(AppError::sql)?;
         }
+        if version < 5 {
+            conn.execute_batch(HISTOGRAM_SCHEMA_SQL).map_err(AppError::sql)?;
+        }
         // 批量导入按来源根目录 + 相对路径查重；老项目打开时补建索引。
         let _ = conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_assets_source_path ON assets(source_root_id, rel_path);",
@@ -327,19 +337,6 @@ pub fn meta_set(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
         params![key, value],
     )?;
     Ok(())
-}
-
-pub fn bump_asset_revision(conn: &Connection, asset_id: &str) -> AppResult<i64> {
-    conn.execute(
-        "UPDATE assets SET revision = revision + 1 WHERE id = ?1",
-        params![asset_id],
-    )?;
-    let revision: i64 = conn.query_row(
-        "SELECT revision FROM assets WHERE id = ?1",
-        params![asset_id],
-        |row| row.get(0),
-    )?;
-    Ok(revision)
 }
 
 pub fn mark_quality_stale(conn: &Connection) -> AppResult<()> {
@@ -475,19 +472,6 @@ pub fn find_asset_by_hash(conn: &Connection, hash: &str) -> AppResult<Option<Ass
             asset_row,
         )
         .optional()?)
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistoryRecord {
-    pub seq: i64,
-    pub command_type: String,
-    pub label: String,
-    pub target: serde_json::Value,
-    pub before: serde_json::Value,
-    pub after: serde_json::Value,
-    pub created_at: String,
-    pub undone: bool,
 }
 
 pub fn push_history(

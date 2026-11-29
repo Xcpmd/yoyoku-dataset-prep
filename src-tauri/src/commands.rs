@@ -3,7 +3,7 @@ use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::exports;
 use crate::model::*;
-use crate::project::{self, assets, captions, collections, crop, history, import, jobs, prompt_library, quality, sample, transform, Project};
+use crate::project::{self, assets, captions, collections, crop, history, import, jobs, prompt_library, quality, sample, transform};
 use crate::state::{self, AppState};
 use crate::tagging;
 use crate::util;
@@ -178,7 +178,7 @@ pub async fn project_create_sample(
 #[tauri::command]
 pub async fn project_open(state: State<'_, AppState>, path: String) -> AppResult<ProjectInfo> {
     let project = state.open_project_path(Path::new(&util::expand_user_home(&path)))?;
-    jobs::mark_interrupted(&project)?;
+    jobs::mark_interrupted(&project, &state)?;
     project::project_info(&project)
 }
 
@@ -199,7 +199,7 @@ pub async fn project_open_recent(state: State<'_, AppState>, id: String) -> AppR
         ));
     }
     let project = state.open_project_path(Path::new(&path))?;
-    jobs::mark_interrupted(&project)?;
+    jobs::mark_interrupted(&project, &state)?;
     project::project_info(&project)
 }
 
@@ -220,7 +220,7 @@ pub async fn project_relocate(state: State<'_, AppState>, id: String, path: Stri
         state::upsert_recent(&mut recent, &info, &arc.root);
         state::save_recent(&state.data_dir, &recent)?;
     }
-    jobs::mark_interrupted(&arc)?;
+    jobs::mark_interrupted(&arc, &state)?;
     Ok(info)
 }
 
@@ -469,11 +469,12 @@ pub async fn assets_ids(
     state: State<'_, AppState>,
     filter: AssetFilter,
     within_ids: Option<Vec<String>>,
+    sort: Option<AssetSort>,
 ) -> AppResult<Vec<String>> {
     let project = state.project()?;
     tauri::async_runtime::spawn_blocking(move || {
         let conn = project.read_conn()?;
-        assets::resolve_ids_within(&conn, &filter, within_ids.as_deref())
+        assets::resolve_ids_within(&conn, &filter, within_ids.as_deref(), sort.as_ref())
     })
     .await
     .map_err(|error| AppError::msg(format!("图库查询中断：{error}")))?
@@ -485,9 +486,25 @@ pub fn assets_filter_validate(filter: AssetFilter) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn asset_get(state: State<'_, AppState>, id: String) -> AppResult<AssetDetail> {
-    let project = state.project()?;
+pub async fn asset_get(state: State<'_, AppState>, id: String, project_id: Option<String>) -> AppResult<AssetDetail> {
+    let project = state.project_for(project_id.as_deref())?;
     assets::detail(&project, &id)
+}
+
+#[tauri::command]
+pub async fn asset_color_info(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    project_id: String,
+) -> AppResult<crate::worker::ImageColorInfo> {
+    let project = state.project_for(Some(&project_id))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        project::metrics::color_info(&project, &state.worker, &id)
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("颜色分析中断：{error}")))?
 }
 
 #[tauri::command]
@@ -520,14 +537,22 @@ pub async fn assets_summaries(
 }
 
 #[tauri::command]
-pub async fn asset_reveal(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    let project = state.project()?;
-    let asset = {
-        let conn = project.conn();
-        db::get_asset(&conn, &id)?
-    };
-    let path = project.source_path(&asset)?;
-    util::open_path_in_explorer(&path)
+pub async fn asset_reveal(
+    state: State<'_, AppState>,
+    id: String,
+    project_id: String,
+) -> AppResult<()> {
+    let project = state.project_for(Some(&project_id))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let asset = db::get_asset(&project.conn(), &id)?;
+        let path = project.source_path(&asset)?;
+        if !path.is_file() {
+            return Err(AppError::new("PATH_MISSING", "源文件不存在，可能已被移动或删除。"));
+        }
+        util::open_path_in_explorer(&path)
+    })
+    .await
+    .map_err(|error| AppError::msg(format!("定位源文件中断：{error}")))?
 }
 
 #[tauri::command]
@@ -569,8 +594,8 @@ pub async fn batch_apply(
 }
 
 #[tauri::command]
-pub async fn undo(state: State<'_, AppState>, expected_seq: Option<i64>) -> AppResult<Option<history::UndoOutcome>> {
-    let project = state.project()?;
+pub async fn undo(state: State<'_, AppState>, expected_seq: Option<i64>, project_id: Option<String>) -> AppResult<Option<history::UndoOutcome>> {
+    let project = state.project_for(project_id.as_deref())?;
     history::undo_last(&project, expected_seq)
 }
 
@@ -675,8 +700,9 @@ pub async fn transform_save(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     req: TransformSaveRequest,
+    project_id: Option<String>,
 ) -> AppResult<transform::TransformSaveResult> {
-    let project = state.project()?;
+    let project = state.project_for(project_id.as_deref())?;
     let result = transform::save(&project, &state.worker, &req.asset_id, &req.plan, req.expected_revision)?;
     // 通知已打开页面立即切换到新的裁后缩略图，避免等待整库刷新。
     let _ = app.emit(
@@ -723,8 +749,9 @@ pub async fn transform_draft_clear(state: State<'_, AppState>, asset_id: String)
 pub async fn caption_save(
     state: State<'_, AppState>,
     req: captions::CaptionSaveRequest,
+    project_id: Option<String>,
 ) -> AppResult<captions::CaptionSaveResult> {
-    let project = state.project()?;
+    let project = state.project_for(project_id.as_deref())?;
     captions::save(&project, &req)
 }
 
@@ -812,8 +839,9 @@ pub async fn suggestion_generate(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     req: SuggestionRequest,
+    project_id: Option<String>,
 ) -> AppResult<SuggestionResult> {
-    let project = state.project()?;
+    let project = state.project_for(project_id.as_deref())?;
     let models = if req.models.is_empty() {
         vec![req.model]
     } else {
@@ -837,11 +865,13 @@ pub struct TaggerBatchBeginRequest {
 pub async fn tagger_batch_begin(
     app: tauri::AppHandle,
     req: TaggerBatchBeginRequest,
+    project_id: Option<String>,
 ) -> AppResult<tagging::TaggerBatchInfo> {
     // 模型加载可能阻塞数十秒，放到阻塞线程池，避免占住 async 运行时后
     // 其他命令（包括批次结束/状态查询）排队无法执行。
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        state.project_for(project_id.as_deref())?;
         tagging::begin_batch(&state, &req.models)
     })
     .await
@@ -849,14 +879,15 @@ pub async fn tagger_batch_begin(
 }
 
 #[tauri::command]
-pub async fn tagger_batch_end(app: tauri::AppHandle) -> AppResult<()> {
+pub async fn tagger_batch_end(app: tauri::AppHandle, project_id: Option<String>) -> AppResult<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        state.project_for(project_id.as_deref())?;
         tagging::end_batch(&state);
+        Ok(())
     })
     .await
-    .map_err(|error| AppError::new("MODEL_ERROR", format!("模型释放线程异常：{error}")))?;
-    Ok(())
+    .map_err(|error| AppError::new("MODEL_ERROR", format!("模型释放线程异常：{error}")))?
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1026,8 +1057,9 @@ pub async fn dedupe_restore(
 pub async fn assets_metrics_backfill(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    project_id: Option<String>,
 ) -> AppResult<project::metrics::MetricsBackfillResult> {
-    let project = state.project()?;
+    let project = state.project_for(project_id.as_deref())?;
     project::metrics::start_backfill(app, project)
 }
 
@@ -1160,16 +1192,6 @@ pub async fn export_open_output(state: State<'_, AppState>, record_id: String) -
     let project = state.project()?;
     let record = exports::record_detail(&project, &record_id)?;
     let path = PathBuf::from(&record.output_path);
-    if path.is_file() {
-        #[cfg(windows)]
-        {
-            util::hidden_command("explorer.exe")
-                .arg(format!("/select,{}", path.to_string_lossy()))
-                .spawn()
-                .map_err(|e| AppError::io("无法打开资源管理器", e))?;
-            return Ok(());
-        }
-    }
     util::open_path_in_explorer(&path)
 }
 
@@ -1184,8 +1206,42 @@ pub async fn jobs_list(state: State<'_, AppState>) -> AppResult<Vec<JobInfo>> {
 }
 
 #[tauri::command]
-pub async fn jobs_clear_finished(state: State<'_, AppState>) -> AppResult<i64> {
-    let project = state.project()?;
+pub async fn jobs_list_recent(state: State<'_, AppState>) -> AppResult<Vec<JobInfo>> {
+    let recent = state.recent.read().projects.clone();
+    let current = state.project().ok();
+    let live: std::collections::HashSet<_> = state.job_controls.lock().keys().cloned().collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut history = match &current {
+            Some(project) => jobs::list_jobs(project)?,
+            None => Vec::new(),
+        };
+        for entry in recent {
+            if entry.missing || current.as_ref().is_some_and(|project| project.id == entry.id) {
+                continue;
+            }
+            let path = Path::new(&entry.path).join("database.sqlite");
+            let Ok(conn) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+                continue;
+            };
+            let Ok(mut records) = jobs::read_jobs(&conn, &entry.id) else {
+                continue;
+            };
+            for job in &mut records {
+                if matches!(job.status.as_str(), "running" | "queued" | "paused") && !live.contains(&job.id) {
+                    jobs::interrupt(job);
+                }
+            }
+            history.extend(records);
+        }
+        Ok(history)
+    })
+    .await
+    .map_err(|_| AppError::new("JOBS_ERROR", "无法读取任务历史。"))?
+}
+
+#[tauri::command]
+pub async fn jobs_clear_finished(state: State<'_, AppState>, project_id: Option<String>) -> AppResult<i64> {
+    let project = state.project_for(project_id.as_deref())?;
     jobs::clear_finished(&project)
 }
 
@@ -1216,7 +1272,9 @@ pub async fn jobs_resume(
         if let Some(scan_id) = job.input.get("scanId").and_then(|v| v.as_str()) {
             let cache = import::load_scan(&project, scan_id)?;
             let total = cache.entries.iter().filter(|e| e.status == "ok").count() as i64;
-            let new_job = import::start_import(app, project, cache)?;
+            let new_job = import::start_import(app.clone(), project.clone(), cache)?;
+            jobs::set_status(&project, &job_id, "cancelled", None, None);
+            jobs::emit(&app, &project, &job_id);
             return Ok(Some(ImportResult { job_id: new_job, total }));
         }
     }
@@ -1277,6 +1335,10 @@ pub async fn jobs_retry_failed(
                 .cloned()
                 .ok_or_else(|| AppError::new("PREVIEW_EXPIRED", "导出预检已过期，请重新预检"))?;
             exports::start(app, project, pending)?;
+            Ok(None)
+        }
+        "metrics" => {
+            project::metrics::start_backfill(app, project)?;
             Ok(None)
         }
         _ => Err(AppError::new("JOB_NOT_RETRYABLE", "该任务不支持重试")),
@@ -1343,15 +1405,9 @@ pub async fn model_download(
     state: State<'_, AppState>,
     model_id: String,
 ) -> AppResult<ModelDownloadResult> {
-    let python = state.python.clone();
-    let script = state
-        .worker_script
-        .parent()
-        .map(|dir| dir.join("tagging").join("download_model.py"))
-        .ok_or_else(|| AppError::new("MODEL_UNAVAILABLE", "缺少模型下载脚本"))?;
     let root = tagging::download_root(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        tagging::download_model_blocking(&app, &python, &script, &root, &model_id)
+        tagging::download_model_blocking(&app, &root, &model_id)
     })
     .await
     .map_err(|error| {
@@ -1378,7 +1434,7 @@ pub async fn storage_stats(state: State<'_, AppState>) -> AppResult<StorageStats
 #[tauri::command]
 pub async fn cache_clear(state: State<'_, AppState>) -> AppResult<StorageStats> {
     let project = state.project()?;
-    for dir in [project.thumbs_dir(), project.displays_dir(), project.previews_dir()] {
+    for dir in [project.thumbs_dir(), project.displays_dir(), project.previews_dir(), project.color_cache_dir()] {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| AppError::io("清理缓存失败", e))?;
         }
@@ -1570,7 +1626,7 @@ pub async fn translate_texts(
         "appid": settings.baidu_translate_app_id.unwrap_or_default(),
         "key": settings.baidu_translate_key.unwrap_or_default(),
     });
-    let (mut translations, provider) = tauri::async_runtime::spawn_blocking(move || {
+    let (translations, provider) = tauri::async_runtime::spawn_blocking(move || {
         let mut child = util::hidden_command(&python)
             .arg("-I")
             .arg("-X")

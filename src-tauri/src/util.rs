@@ -114,10 +114,6 @@ pub fn is_supported_image(path: &Path) -> bool {
     SUPPORTED_EXTENSIONS.contains(&ext_lower(path).as_str())
 }
 
-pub fn is_sidecar(path: &Path) -> bool {
-    matches!(ext_lower(path).as_str(), "txt" | "caption")
-}
-
 pub fn stem_lower(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
@@ -429,26 +425,69 @@ fn dirs_home() -> Option<PathBuf> {
 }
 
 pub fn open_path_in_explorer(path: &Path) -> AppResult<()> {
-    let target = if path.is_file() {
-        path.parent().unwrap_or(path).to_path_buf()
-    } else {
-        path.to_path_buf()
-    };
     #[cfg(windows)]
     {
+        let path = dunce::simplified(path);
+        if path.is_file() {
+            use std::os::windows::process::CommandExt;
+
+            if let Err(shell_error) = select_file_in_explorer(path) {
+                let mut selection = std::ffi::OsString::from("/select,\"");
+                selection.push(path);
+                selection.push("\"");
+                hidden_command("explorer.exe")
+                    .raw_arg(selection)
+                    .spawn()
+                    .map_err(|error| AppError::msg(format!("{shell_error} 无法启动资源管理器：{error}")))?;
+            }
+            return Ok(());
+        }
         hidden_command("explorer.exe")
-            .arg(target)
+            .arg(path)
             .spawn()
             .map_err(|e| AppError::io("无法打开资源管理器", e))?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
+        let target = if path.is_file() { path.parent().unwrap_or(path) } else { path };
         hidden_command("xdg-open")
             .arg(target)
             .spawn()
             .map_err(|e| AppError::io("无法打开文件管理器", e))?;
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn select_file_in_explorer(path: &Path) -> AppResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // 使用完整文件 PIDL，让 Shell 打开父目录并选中文件。
+    unsafe {
+        let initialized = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
+        if initialized < 0 {
+            return Err(AppError::msg(format!("无法初始化资源管理器（0x{initialized:08X}）")));
+        }
+        let mut item = null_mut();
+        let parsed = SHParseDisplayName(path.as_ptr(), null_mut(), &mut item, 0, null_mut());
+        let result = if parsed < 0 || item.is_null() {
+            Err(AppError::msg(format!("资源管理器无法解析源文件路径（0x{parsed:08X}）。")))
+        } else {
+            let status = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+            if status < 0 {
+                Err(AppError::msg(format!("无法在资源管理器中选中文件（0x{status:08X}）")))
+            } else {
+                Ok(())
+            }
+        };
+        CoTaskMemFree(item.cast());
+        CoUninitialize();
+        result
     }
 }
 
@@ -474,10 +513,6 @@ pub fn count_files(path: &Path) -> u64 {
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .count() as u64
-}
-
-pub fn path_string(path: &Path) -> String {
-    path.to_string_lossy().to_string()
 }
 
 pub fn read_optional_text(path: &Path) -> Option<String> {

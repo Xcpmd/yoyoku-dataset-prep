@@ -16,7 +16,6 @@ pub struct JobContext {
     pub job_id: String,
     pub control: Arc<JobControl>,
     last_emit: Instant,
-    last_status: String,
 }
 
 pub struct JobOutcome {
@@ -37,9 +36,19 @@ pub fn insert_job(
     input: &Value,
     total: i64,
 ) -> AppResult<String> {
+    insert_job_row(&project.conn(), kind, title, input, total)
+}
+
+pub(super) fn insert_job_row(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    title: &str,
+    input: &Value,
+    total: i64,
+) -> AppResult<String> {
     let id = util::new_id();
     let now = util::now_iso();
-    project.conn().execute(
+    conn.execute(
         "INSERT INTO jobs(id, kind, title, status, input_json, total, done, failed, progress, checkpoint_json, created_at, updated_at)
          VALUES(?1, ?2, ?3, 'queued', ?4, ?5, 0, 0, 0, '{}', ?6, ?6)",
         params![id, kind, title, serde_json::to_string(input)?, total, now],
@@ -71,7 +80,6 @@ where
             job_id: thread_job.clone(),
             control,
             last_emit: Instant::now() - Duration::from_secs(10),
-            last_status: "running".into(),
         };
         let outcome = body(ctx);
         match outcome {
@@ -95,7 +103,9 @@ where
             }
         }
         emit(&thread_app, &thread_project, &thread_job);
-        let _ = thread_app.emit("assets:changed", serde_json::json!({ "jobId": thread_job }));
+        let _ = thread_app.emit("assets:changed", serde_json::json!({
+            "jobId": thread_job, "projectId": thread_project.id
+        }));
         let state = thread_app.state::<crate::state::AppState>();
         state.job_controls.lock().remove(&thread_job);
     });
@@ -114,7 +124,6 @@ impl JobContext {
             job_id,
             control,
             last_emit: Instant::now() - Duration::from_secs(10),
-            last_status: "running".into(),
         }
     }
 
@@ -243,7 +252,9 @@ where
         Err(error) => set_status(&project, &job_id, "failed", Some(error.to_json()), None),
     }
     emit(app, &project, &job_id);
-    let _ = app.emit("assets:changed", serde_json::json!({ "jobId": job_id }));
+    let _ = app.emit("assets:changed", serde_json::json!({
+        "jobId": job_id, "projectId": project.id
+    }));
     outcome
 }
 
@@ -272,97 +283,109 @@ pub fn emit(app: &AppHandle, project: &Project, job_id: &str) {
     }
 }
 
+const JOB_COLUMNS: &str =
+    "id, kind, title, status, total, done, failed, progress, phase, error_json, result_json,
+     created_at, updated_at, input_json";
+
+fn read_job(project_id: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<JobInfo> {
+    let error: Option<String> = row.get(9)?;
+    let result: Option<String> = row.get(10)?;
+    let input: Option<String> = row.get(13)?;
+    Ok(JobInfo {
+        id: row.get(0)?,
+        project_id: project_id.to_owned(),
+        kind: row.get(1)?,
+        title: row.get(2)?,
+        status: row.get(3)?,
+        total: row.get(4)?,
+        done: row.get(5)?,
+        failed: row.get(6)?,
+        progress: row.get(7)?,
+        phase: row.get(8)?,
+        error: error.and_then(|t| serde_json::from_str(&t).ok()),
+        result: result.and_then(|t| serde_json::from_str(&t).ok()),
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        input: input
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null),
+    })
+}
+
 pub fn get_job(project: &Project, job_id: &str) -> AppResult<JobInfo> {
-    let conn = project.conn();
-    conn.query_row(
-        "SELECT id, kind, title, status, total, done, failed, progress, phase, error_json, result_json,
-                created_at, updated_at, input_json, checkpoint_json
-         FROM jobs WHERE id = ?1",
+    project.conn().query_row(
+        &format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1"),
         params![job_id],
-        |row| {
-            let error: Option<String> = row.get(9)?;
-            let result: Option<String> = row.get(10)?;
-            let input: Option<String> = row.get(13)?;
-            let checkpoint: Option<String> = row.get(14)?;
-            Ok(JobInfo {
-                id: row.get(0)?,
-                kind: row.get(1)?,
-                title: row.get(2)?,
-                status: row.get(3)?,
-                total: row.get(4)?,
-                done: row.get(5)?,
-                failed: row.get(6)?,
-                progress: row.get(7)?,
-                phase: row.get(8)?,
-                error: error.and_then(|t| serde_json::from_str(&t).ok()),
-                result: result.and_then(|t| serde_json::from_str(&t).ok()),
-                created_at: row.get(11)?,
-                updated_at: row.get(12)?,
-                input: input
-                    .and_then(|t| serde_json::from_str(&t).ok())
-                    .unwrap_or(Value::Null),
-                checkpoint: checkpoint
-                    .and_then(|t| serde_json::from_str(&t).ok())
-                    .unwrap_or(Value::Null),
-            })
-        },
+        |row| read_job(&project.id, row),
     )
     .optional()?
     .ok_or_else(|| AppError::not_found("任务"))
 }
 
 pub fn list_jobs(project: &Project) -> AppResult<Vec<JobInfo>> {
-    let ids: Vec<String> = {
-        let conn = project.conn();
-        // 指标回填是辅助任务，结束后不留在任务中心；进行中仍可查看进度。
-        let mut statement = conn.prepare(
-            "SELECT id FROM jobs
-             WHERE NOT (kind = 'metrics' AND status NOT IN ('running', 'queued', 'paused'))
-             ORDER BY created_at DESC LIMIT 100",
-        )?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        rows.filter_map(|row| row.ok()).collect()
-    };
-    let mut jobs = Vec::new();
-    for id in ids {
-        if let Ok(job) = get_job(project, &id) {
-            jobs.push(job);
-        }
-    }
-    Ok(jobs)
+    read_jobs(&project.conn(), &project.id)
 }
 
-/// 应用重启后把未完成的任务标记为“待恢复”，由用户显式重试。
-pub fn mark_interrupted(project: &Project) -> AppResult<()> {
-    let conn = project.conn();
-    let error = serde_json::json!({
+pub fn read_jobs(conn: &rusqlite::Connection, project_id: &str) -> AppResult<Vec<JobInfo>> {
+    let mut stmt = conn.prepare(&format!("SELECT {JOB_COLUMNS} FROM jobs ORDER BY created_at DESC"))?;
+    let rows = stmt.query_map([], |row| read_job(project_id, row))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn interrupt(job: &mut JobInfo) {
+    job.status = if job.kind == "import" { "paused" } else { "failed" }.into();
+    job.phase = Some("已中断".into());
+    job.error = Some(serde_json::json!({
         "code": "WORKER_INTERRUPTED",
-        "message": "应用退出时任务被中断。可重试未完成的部分。",
-        "retryable": true
-    });
-    conn.execute(
-        "UPDATE jobs SET status = 'paused', error_json = ?1, phase = '已中断', updated_at = ?2
-         WHERE status IN ('running', 'queued') AND kind <> 'metrics'",
-        params![error.to_string(), util::now_iso()],
-    )?;
-    // 指标回填不支持重启续跑，直接收尾，避免长期占用任务中心。
-    conn.execute(
-        "UPDATE jobs SET status = 'cancelled', phase = '已放弃', updated_at = ?1
-         WHERE status IN ('running', 'queued') AND kind = 'metrics'",
-        params![util::now_iso()],
-    )?;
+        "message": "应用退出前，任务未能完成。"
+    }));
+}
+
+pub fn mark_interrupted(project: &Project, state: &crate::state::AppState) -> AppResult<()> {
+    let controls = state.job_controls.lock();
+    let conn = project.conn();
+    let mut stmt = conn.prepare(&format!("SELECT {JOB_COLUMNS} FROM jobs
+        WHERE status IN ('running', 'queued', 'paused')"))?;
+    let rows = stmt
+        .query_map([], |row| read_job(&project.id, row))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in rows {
+        let mut job = row;
+        if controls.contains_key(&job.id) || job.phase.as_deref() == Some("已中断") && job.kind == "import" {
+            continue;
+        }
+        interrupt(&mut job);
+        conn.execute(
+            "UPDATE jobs SET status = ?1, error_json = ?2, phase = ?3 WHERE id = ?4",
+            params![job.status, job.error.map(|err| err.to_string()), job.phase, job.id],
+        )?;
+    }
     Ok(())
 }
 
-pub fn completed_count(project: &Project) -> i64 {
-    project
-        .conn()
-        .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE status IN ('completed','completed_with_errors')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn history_includes_finished_metrics_and_older_records() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut conn, Path::new(".")).unwrap();
+        for index in 0..102 {
+            let stamp = format!("2026-11-29T10:{:02}:{:02}.000Z", index / 60, index % 60);
+            conn.execute(
+                "INSERT INTO jobs (id, kind, title, status, created_at, updated_at)
+                 VALUES (?1, 'metrics', '分析图片指标', 'completed', ?2, ?2)",
+                params![index.to_string(), stamp],
+            ).unwrap();
+        }
+        let records = read_jobs(&conn, "project-a").unwrap();
+        assert_eq!(records.len(), 102);
+        assert_eq!(records.first().unwrap().id, "101");
+        assert_eq!(records.last().unwrap().id, "0");
+        assert!(records.iter().all(|job| job.project_id == "project-a"));
+    }
 }
 
 /// 清除已结束的任务记录，保留运行中、排队和待恢复的任务。

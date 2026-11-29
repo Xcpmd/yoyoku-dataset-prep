@@ -14,7 +14,6 @@ import {
   formatDate,
   formatNumber,
   statusLabel,
-  statusTone,
   lowThumbRaw,
   prettyPath,
 } from "../../lib/utils";
@@ -353,14 +352,6 @@ export function QualityPage({ active }: { active: boolean }) {
                   ? "可以继续编辑素材，或重新检查已变化的项目。"
                   : "尚未扫描质检。点击「重新检查」生成问题列表与数据概况。"
               }
-              actions={
-                !summary?.scannedAt ? (
-                  <button type="button" className="btn primary" onClick={() => void rescan()} disabled={rescanning}>
-                    {rescanning ? <Spinner /> : <Icon name="shield" />}
-                    {S.quality.rescan}
-                  </button>
-                ) : undefined
-              }
             />
           ) : (
             <div className="quality-layout">
@@ -507,14 +498,6 @@ export function QualityPage({ active }: { active: boolean }) {
                 summary?.scannedAt && !summary.stale
                   ? undefined
                   : "运行一次质量检查后，这里会列出完全相同或高度相似的图片组。"
-              }
-              actions={
-                summary?.scannedAt && !summary.stale ? undefined : (
-                  <button type="button" className="btn primary" onClick={() => void rescan()} disabled={rescanning}>
-                    {rescanning ? <Spinner /> : <Icon name="shield" />}
-                    开始检查
-                  </button>
-                )
               }
             />
           ) : (

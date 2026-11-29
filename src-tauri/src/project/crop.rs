@@ -50,7 +50,7 @@ fn load_crop_marker(project: &Project, collection_id: &str) -> Option<CropRunMar
         return Some(marker);
     }
 
-    // 兼容功能上线前已经完成的裁切任务，任务记录保留时可直接恢复增量基准。
+    // 兼容功能上线前已经完成的裁剪任务，任务记录保留时可直接恢复增量基准。
     let conn = project.conn();
     let mut statement = conn
         .prepare(
@@ -164,7 +164,7 @@ fn record_crop_marker(
     )
 }
 
-/// 启动分组批量裁切任务：逐张套用 fitCrop 目标尺寸，并在任务中心上报进度。
+/// 启动分组批量裁剪任务：逐张套用 fitCrop 目标尺寸，并在任务中心上报进度。
 pub fn start(
     app: AppHandle,
     project: Arc<Project>,
@@ -177,12 +177,12 @@ pub fn start(
         .filter(|id| !id.trim().is_empty() && seen.insert(id.clone()))
         .collect();
     if asset_ids.is_empty() {
-        return Err(AppError::new("EMPTY_SCOPE", "当前分组没有可裁切的图片"));
+        return Err(AppError::new("EMPTY_SCOPE", "当前分组没有可裁剪的图片"));
     }
     if !(64..=8192).contains(&req.width) || !(64..=8192).contains(&req.height) {
         return Err(AppError::new(
             "INVALID_CONFIG",
-            "裁切目标尺寸需在 64–8192 之间",
+            "裁剪目标尺寸需在 64–8192 之间",
         ));
     }
 
@@ -197,7 +197,7 @@ pub fn start(
     if asset_ids.is_empty() {
         return Err(AppError::new(
             "NO_CHANGED_IMAGES",
-            "该分组没有检测到已保存的修改图片，无需重复裁切",
+            "该分组没有检测到已保存的修改图片，无需重复裁剪",
         ));
     }
 
@@ -206,7 +206,7 @@ pub fn start(
         .title
         .map(|title| title.trim().to_string())
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| format!("裁切 {} 张图片", total));
+        .unwrap_or_else(|| format!("裁剪 {} 张图片", total));
     let job_id = jobs::insert_job(
         &project,
         JOB_KIND,
@@ -261,7 +261,7 @@ fn run_apply(
             }
         }
         done += 1;
-        if let JobRun::Cancelled = ctx.checkpoint(done, failed, total, "裁切中", false)? {
+        if let JobRun::Cancelled = ctx.checkpoint(done, failed, total, "裁剪中", false)? {
             return Ok(JobOutcome {
                 status: "cancelled".into(),
                 result: json!({

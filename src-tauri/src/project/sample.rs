@@ -6,7 +6,7 @@ use crate::util;
 use rusqlite::params;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 fn documents_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")

@@ -1,10 +1,8 @@
-use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::exports::adapters;
 use crate::exports::{ExportItem, PendingExport};
 use crate::model::*;
 use crate::project::jobs::{JobContext, JobOutcome, JobRun};
-use crate::project::Project;
 use crate::util;
 use serde_json::json;
 use std::collections::HashMap;

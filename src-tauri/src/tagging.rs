@@ -2,6 +2,7 @@ use crate::caption;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::model::{ModelCatalogEntry, ModelDownloadProgress, ModelDownloadResult, ModelInfo, SuggestionResult, TransformPlan};
+use crate::model_download;
 use crate::project::captions;
 use crate::project::Project;
 use crate::state::AppState;
@@ -20,7 +21,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 struct TaggerOutput {
     tags: Vec<String>,
     ratings: serde_json::Value,
@@ -58,7 +58,7 @@ fn tagger_root() -> Option<PathBuf> {
 
 fn candidate_roots(state: &AppState) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    // 发布版的唯一默认目录。旧目录仍作为兼容来源保留在后面。
+    roots.push(download_root(state));
     roots.push(state.install_root.join("models"));
     let settings = state.settings();
     if let Some(dir) = settings.models_dir.filter(|d| !d.trim().is_empty()) {
@@ -67,20 +67,14 @@ fn candidate_roots(state: &AppState) -> Vec<PathBuf> {
             roots.push(path);
         }
     }
-    let app_models = state.data_dir.join("models");
-    roots.push(app_models);
     if let Some(root) = tagger_root() {
         roots.push(root.join("models"));
     }
     roots
 }
 
-fn models_root(state: &AppState) -> Option<PathBuf> {
-    candidate_roots(state).into_iter().next().or_else(|| Some(download_root(state)))
-}
-
 pub fn download_root(state: &AppState) -> PathBuf {
-    state.install_root.join("models")
+    state.data_dir.join("models")
 }
 
 /// WD14 与基础图像工作进程共用设置中的 Python 运行时；
@@ -97,44 +91,23 @@ fn model_dirs(state: &AppState) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() || !path.join("model.onnx").exists() || !path.join("selected_tags.csv").exists() {
+            if !path.is_dir() || !files_present(&path, &[("model.onnx", 0), ("selected_tags.csv", 0)]) {
                 continue;
             }
             let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if dirs.iter().any(|existing| existing.canonicalize().unwrap_or_else(|_| existing.clone()) == key) {
+            if dirs.iter().any(|existing| existing.file_name() == path.file_name() || existing.canonicalize().unwrap_or_else(|_| existing.clone()) == key) {
                 continue;
             }
             dirs.push(path);
         }
     }
-    dirs.sort();
+    dirs.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
     dirs
 }
 
 const FLORENCE_ID: &str = "microsoft--Florence-2-base-ft";
-const FLORENCE_FILES: &[&str] = &[
-    "config.json",
-    "configuration_florence2.py",
-    "model.safetensors",
-    "modeling_florence2.py",
-    "preprocessor_config.json",
-    "processing_florence2.py",
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "vocab.json",
-];
-const FLORENCE_REQUIRED: &[&str] = &[
-    "config.json",
-    "preprocessor_config.json",
-    "tokenizer.json",
-    "model.safetensors",
-];
-
 fn is_florence_installed(dir: &Path) -> bool {
-    FLORENCE_REQUIRED.iter().all(|file| {
-        let path = dir.join(file);
-        path.is_file() && std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0) > 0
-    })
+    files_present(dir, FLORENCE_FILES)
 }
 
 fn florence_model_dir(state: &AppState) -> Option<PathBuf> {
@@ -198,8 +171,7 @@ pub fn list_models(state: &AppState) -> Vec<ModelInfo> {
         path: florence_dir
             .as_deref()
             .map(|dir| dir.to_string_lossy().to_string())
-            .or_else(|| models_root(state).map(|p| p.to_string_lossy().to_string()))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| download_root(state).to_string_lossy().into_owned()),
         device: "CPU / GPU".into(),
         status: if florence_dir.is_some() { "available".into() } else { "unavailable".into() },
         license: "MIT（模型卡）".into(),
@@ -217,60 +189,69 @@ struct DownloadSpec {
     id: &'static str,
     name: &'static str,
     repo: &'static str,
+    revision: &'static str,
     size: &'static str,
-    files: &'static [&'static str],
-    required: &'static [&'static str],
+    files: &'static [(&'static str, u64)],
 }
 
-const WD14_FILES: &[&str] = &["model.onnx", "selected_tags.csv"];
+const FLORENCE_FILES: &[(&str, u64)] = &[
+    ("config.json", 2_430),
+    ("configuration_florence2.py", 15_125),
+    ("modeling_florence2.py", 127_415),
+    ("preprocessor_config.json", 806),
+    ("processing_florence2.py", 46_372),
+    ("tokenizer.json", 1_355_863),
+    ("tokenizer_config.json", 34),
+    ("vocab.json", 1_099_884),
+    ("model.safetensors", 463_221_266),
+];
 
 const DOWNLOADABLE_MODELS: &[DownloadSpec] = &[
     DownloadSpec {
         id: "SmilingWolf--wd-vit-tagger-v3",
         name: "WD ViT Tagger v3",
         repo: "SmilingWolf/wd-vit-tagger-v3",
+        revision: "7f6b584d0bd3f55c4531f14ba3d4761b2bccdc0f",
         size: "约 361 MB",
-        files: WD14_FILES,
-        required: WD14_FILES,
+        files: &[("selected_tags.csv", 308_468), ("model.onnx", 378_536_310)],
     },
     DownloadSpec {
         id: "SmilingWolf--wd-vit-large-tagger-v3",
         name: "WD ViT Large Tagger v3",
         repo: "SmilingWolf/wd-vit-large-tagger-v3",
+        revision: "ae469aa2e4706a3af08d3673cf73a11d1add314c",
         size: "约 1.17 GB",
-        files: WD14_FILES,
-        required: WD14_FILES,
+        files: &[("selected_tags.csv", 308_468), ("model.onnx", 1_260_645_673)],
     },
     DownloadSpec {
         id: "SmilingWolf--wd-swinv2-tagger-v3",
         name: "WD SwinV2 Tagger v3",
         repo: "SmilingWolf/wd-swinv2-tagger-v3",
+        revision: "627aef95638667ddcaa3ac8ae625e88ea5b02f51",
         size: "约 446 MB",
-        files: WD14_FILES,
-        required: WD14_FILES,
+        files: &[("selected_tags.csv", 308_468), ("model.onnx", 467_460_978)],
     },
     DownloadSpec {
         id: "SmilingWolf--wd-v1-4-convnext-tagger-v2",
         name: "WD v1.4 ConvNeXt Tagger v2",
         repo: "SmilingWolf/wd-v1-4-convnext-tagger-v2",
-        size: "约 360 MB",
-        files: WD14_FILES,
-        required: WD14_FILES,
+        revision: "4b34d1b07bdd8e95494072648960b8a6adcbc0ff",
+        size: "约 370 MB",
+        files: &[("selected_tags.csv", 253_906), ("model.onnx", 387_820_405)],
     },
     DownloadSpec {
         id: FLORENCE_ID,
         name: "Florence-2 base-ft（自然语言）",
         repo: "microsoft/Florence-2-base-ft",
+        revision: "f6c1a25888ffc1d945ee8a1a77ac833c7303d46e",
         size: "约 0.5 GB",
         files: FLORENCE_FILES,
-        required: FLORENCE_REQUIRED,
     },
 ];
 
-fn spec_installed(dir: &Path, spec: &DownloadSpec) -> bool {
-    spec.required.iter().all(|file| {
-        let path = dir.join(file);
-        path.is_file() && std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0) > 0
+fn files_present(dir: &Path, files: &[(&str, u64)]) -> bool {
+    files.iter().all(|(file, _)| {
+        dir.join(file).metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
     })
 }
 
@@ -284,12 +265,12 @@ pub fn catalog(state: &AppState) -> Vec<ModelCatalogEntry> {
             let installed_path = roots
                 .iter()
                 .map(|root| root.join(spec.id))
-                .find(|dir| spec_installed(dir, spec));
+                .find(|dir| files_present(dir, spec.files));
             ModelCatalogEntry {
                 id: spec.id.into(),
                 name: spec.name.into(),
                 repo: spec.repo.into(),
-                files: spec.files.iter().map(|file| (*file).to_string()).collect(),
+                files: spec.files.iter().map(|(file, _)| (*file).to_string()).collect(),
                 approx_size: spec.size.into(),
                 installed: installed_path.is_some(),
                 path: installed_path
@@ -300,11 +281,29 @@ pub fn catalog(state: &AppState) -> Vec<ModelCatalogEntry> {
         .collect()
 }
 
-/// 下载 WD14 ONNX 模型。下载脚本只使用 Python 标准库，进度通过 Tauri 事件推送。
+static ACTIVE_DOWNLOADS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+struct ActiveDownload(&'static str);
+
+impl ActiveDownload {
+    fn start(id: &'static str) -> AppResult<Self> {
+        let mut active = ACTIVE_DOWNLOADS.lock();
+        if active.contains(&id) {
+            return Err(AppError::new("MODEL_DOWNLOAD_BUSY", "这个模型正在下载"));
+        }
+        active.push(id);
+        Ok(Self(id))
+    }
+}
+
+impl Drop for ActiveDownload {
+    fn drop(&mut self) {
+        ACTIVE_DOWNLOADS.lock().retain(|id| *id != self.0);
+    }
+}
+
 pub fn download_model_blocking(
     app: &tauri::AppHandle,
-    python: &str,
-    script: &Path,
     root: &Path,
     model_id: &str,
 ) -> AppResult<ModelDownloadResult> {
@@ -314,81 +313,38 @@ pub fn download_model_blocking(
         .iter()
         .find(|spec| spec.id == model_id)
         .ok_or_else(|| AppError::new("MODEL_UNAVAILABLE", "未知的可下载模型"))?;
-    if !script.exists() {
-        return Err(AppError::new(
-            "MODEL_UNAVAILABLE",
-            format!("缺少模型下载脚本：{}", script.display()),
-        ));
-    }
-    util::ensure_dir(root)?;
+    let _active = ActiveDownload::start(spec.id)?;
     let target = root.join(spec.id);
-    util::ensure_dir(&target)?;
-    let mut child = util::hidden_command(python)
-        .arg("-I")
-        .arg(script)
-        .arg("--repo")
-        .arg(spec.repo)
-        .arg("--target")
-        .arg(&target)
-        .arg("--files")
-        .arg(spec.files.join(","))
-        .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            AppError::new(
-                "MODEL_DOWNLOAD_FAILED",
-                format!("无法启动模型下载运行时：{error}"),
-            )
-        })?;
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().flatten() {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            if value.get("event").and_then(|v| v.as_str()) != Some("progress") {
-                continue;
-            }
-            let progress = ModelDownloadProgress {
+    util::ensure_dir(&target).map_err(|error| {
+        AppError::io(&format!("无法创建模型目录 {}", target.display()), error)
+    })?;
+
+    let client = model_download::client()?;
+    let total = spec.files.iter().map(|(_, size)| size).sum::<u64>();
+    let mut completed = 0;
+    // 权重放在最后，保证全部配套文件就绪后模型才会显示为可用。
+    for &(file, size) in spec.files {
+        let url = format!("https://huggingface.co/{}/resolve/{}/{file}", spec.repo, spec.revision);
+        model_download::download_file(&client, &url, &target.join(file), size, |file_bytes| {
+            let downloaded = completed + file_bytes;
+            let _ = app.emit("model:download-progress", ModelDownloadProgress {
                 model_id: spec.id.into(),
-                file: value.get("file").and_then(|v| v.as_str()).unwrap_or("model").into(),
-                downloaded: value.get("downloaded").and_then(|v| v.as_u64()).unwrap_or(0),
-                total: value.get("total").and_then(|v| v.as_u64()).unwrap_or(0),
-                percent: value.get("percent").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            };
-            let _ = app.emit("model:download-progress", progress);
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| AppError::new("MODEL_DOWNLOAD_FAILED", format!("读取下载结果失败：{error}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::new(
-            "MODEL_DOWNLOAD_FAILED",
-            format!(
-                "模型下载失败：{}",
-                stderr.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("未知错误")
-            ),
-        )
-        .retryable(true));
-    }
-    for file in spec.required {
-        let path = target.join(file);
-        if !path.exists() || std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0) == 0 {
-            return Err(AppError::new(
-                "MODEL_DOWNLOAD_FAILED",
-                format!("下载完成但缺少文件：{file}"),
-            ));
-        }
+                file: file.into(),
+                downloaded,
+                total,
+                percent: downloaded as f64 / total as f64 * 100.0,
+            });
+        }).map_err(|mut error| {
+            error.message = format!("{file}：{}", error.message);
+            error
+        })?;
+        completed += size;
     }
     Ok(ModelDownloadResult {
         model_id: spec.id.into(),
-        path: target.to_string_lossy().to_string(),
-        files: spec.files.iter().map(|file| (*file).to_string()).collect(),
-        bytes: util::dir_size(&target),
+        path: target.to_string_lossy().into_owned(),
+        files: spec.files.iter().map(|(file, _)| (*file).to_string()).collect(),
+        bytes: total,
     })
 }
 
@@ -397,7 +353,7 @@ fn resolve_model_dir(state: &AppState, model: &str) -> AppResult<PathBuf> {
     if dirs.is_empty() {
         return Err(AppError::new(
             "MODEL_UNAVAILABLE",
-            "未找到本地标签模型。请把 WD14 ONNX 模型放入应用安装目录下的 models 文件夹，或在设置页下载模型。",
+            "未找到本地标签模型。请在设置中下载 WD14 模型，或将已有模型放入设置页显示的模型目录。",
         ));
     }
     if model.trim().is_empty() {

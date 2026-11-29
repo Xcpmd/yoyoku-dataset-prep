@@ -1,9 +1,8 @@
-import type { CropRect, Geometry, TransformPlan } from "../../lib/types";
+import type { Geometry, TransformPlan } from "../../lib/types";
 import { S } from "../../lib/strings";
 import {
   applyAspect,
   ASPECT_PRESETS,
-  classNames,
   formatPercent,
   previewUrl as previewSrc,
   snapSize64,

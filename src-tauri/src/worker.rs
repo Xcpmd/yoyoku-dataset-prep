@@ -45,6 +45,36 @@ pub struct AnalyzeInfo {
     pub saturation: f64,
     #[serde(default)]
     pub colorfulness: f64,
+    #[serde(default)]
+    pub histogram: Option<ImageHistogram>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageHistogram {
+    pub luminance: Vec<u32>,
+    pub red: Vec<u32>,
+    pub green: Vec<u32>,
+    pub blue: Vec<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageColorInfo {
+    pub source_mode: String,
+    pub color_space: Option<String>,
+    pub icc: bool,
+    pub icc_description: Option<String>,
+    pub has_alpha: bool,
+    pub luminance: Vec<u32>,
+    pub red: Vec<u32>,
+    pub green: Vec<u32>,
+    pub blue: Vec<u32>,
+    pub dark_ratio: f64,
+    pub bright_ratio: f64,
+    pub exposure: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub colorfulness: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,18 +297,6 @@ impl WorkerPool {
         }
     }
 
-    pub fn python(&self) -> &str {
-        &self.python
-    }
-
-    pub fn script(&self) -> &Path {
-        &self.script
-    }
-
-    pub fn log_path(&self) -> &Path {
-        &self.log_path
-    }
-
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().clone()
     }
@@ -441,6 +459,17 @@ impl WorkerPool {
         let value = self.call("analyze", params, Duration::from_secs(120))?;
         serde_json::from_value(value)
             .map_err(|e| AppError::new("WORKER_PROTOCOL", format!("分析结果异常：{e}")))
+    }
+
+    pub fn color_info(&self, path: &Path) -> AppResult<ImageColorInfo> {
+        let value = self.call_priority(
+            "color_info",
+            json!({ "path": path.to_string_lossy() }),
+            Duration::from_secs(120),
+            Priority::Interactive,
+        )?;
+        serde_json::from_value(value)
+            .map_err(|e| AppError::new("WORKER_PROTOCOL", format!("颜色分析结果异常：{e}")))
     }
 
     pub fn render(

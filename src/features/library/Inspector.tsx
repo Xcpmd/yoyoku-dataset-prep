@@ -1,32 +1,28 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { api, normalizeError } from "../../lib/api";
-import type { AssetDetail, AssetSummary, BatchOp, ReviewStatus, TransformPlan } from "../../lib/types";
+import type { AssetDetail, AssetPatch, AssetSummary, ReviewStatus, TransformPlan } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
 import { S } from "../../lib/strings";
 import {
   classNames,
-  formatBytes,
   formatDate,
-  formatNumber,
-  formatPercent,
+  normalizeKey,
   prettyPath,
-  splitLabel,
   statusLabel,
   statusTone,
   lowSourceThumbRaw,
   displayUrl,
 } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
+import { CaptionChip } from "../../components/CaptionChip";
+import { InspectorProperties } from "./InspectorProperties";
+import { loadPromptLibrary, lookupPromptTranslation, normalizePromptKey } from "../../lib/promptDictionary";
 import {
   Badge,
-  Dropdown,
   EmptyState,
   IconButton,
-  MenuItem,
-  MenuLabel,
   PromptDialog,
   Segmented,
-  Spinner,
 } from "../../components/ui";
 
 /** 把裁剪配方中的裁剪框反算回原图坐标，用于在检查器里标出被裁区域。 */
@@ -67,7 +63,8 @@ function cropRegionFor(
   };
 }
 
-interface Props {  open: boolean;
+interface Props {
+  open: boolean;
   width: number;
   assetIds: string[];
   focusedId: string | null;
@@ -76,9 +73,6 @@ interface Props {  open: boolean;
   onClose: () => void;
   onResizeStart: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onOpenWorkbench: (id: string) => void;
-  onOpenBatch: () => void;
-  onQuickBatch: (op: BatchOp) => void;
-  onExclude: (ids: string[]) => void;
 }
 
 export function Inspector({
@@ -91,15 +85,12 @@ export function Inspector({
   onClose,
   onResizeStart,
   onOpenWorkbench,
-  onOpenBatch,
-  onQuickBatch,
-  onExclude,
 }: Props) {
-  const { refreshToken, bumpRefresh, notify, collections, navigate, setSelection, clearSelection } = useProject();
+  const { project, refreshToken, bumpRefresh, notify, navigate } = useProject();
   const targetId = assetIds.length === 1 ? assetIds[0] : assetIds.length === 0 ? focusedId : null;
-  const [detail, setDetail] = useState<AssetDetail | null>(null);
+  const [loadedDetail, setDetail] = useState<AssetDetail | null>(null);
+  const detail = loadedDetail?.summary.id === targetId ? loadedDetail : null;
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [excludeOpen, setExcludeOpen] = useState(false);
   const [note, setNote] = useState("");
   const [fullReady, setFullReady] = useState(false);
@@ -116,7 +107,7 @@ export function Inspector({
     let cancelled = false;
     setLoading(true);
     api
-      .getAsset(targetId)
+      .getAsset(targetId, project.id)
       .then((result) => {
         if (cancelled) return;
         setDetail(result);
@@ -134,35 +125,30 @@ export function Inspector({
     return () => {
       cancelled = true;
     };
-  }, [targetId, open, refreshToken, notify]);
+  }, [targetId, open, refreshToken, notify, project.id]);
 
-  const update = async (patch: Record<string, unknown>, label: string, undoable = true) => {
+  const update = async (patch: AssetPatch, label: string) => {
     if (!targetId) return;
-    setBusy(true);
     try {
-      const result = await api.updateAsset(targetId, patch as any);
-      setDetail((current) => (current ? { ...current, summary: result.asset } : current));
+      const result = await api.updateAsset(targetId, patch);
+      setDetail((current) => current?.summary.id === targetId ? { ...current, summary: result.asset } : current);
       bumpRefresh();
       notify({
         tone: "success",
         message: label,
-        actionLabel: undoable ? S.common.undo : undefined,
-        onAction: undoable
-          ? async () => {
-              try {
-                await api.undo();
-                bumpRefresh();
-                notify({ message: "已撤销" });
-              } catch (error) {
-                notify({ tone: "danger", message: normalizeError(error).message });
-              }
-            }
-          : undefined,
+        actionLabel: S.common.undo,
+        onAction: async () => {
+          try {
+            await api.undo();
+            bumpRefresh();
+            notify({ message: "已撤销" });
+          } catch (error) {
+            notify({ tone: "danger", message: normalizeError(error).message });
+          }
+        },
       });
     } catch (error) {
       notify({ tone: "danger", title: S.errors.generic, message: normalizeError(error).message });
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -187,7 +173,7 @@ export function Inspector({
 
   const reveal = async (id: string) => {
     try {
-      await api.assetReveal(id);
+      await api.assetReveal(id, project.id);
     } catch (error) {
       notify({ tone: "danger", message: normalizeError(error).message });
     }
@@ -201,13 +187,12 @@ export function Inspector({
     accumulator[item.status] = (accumulator[item.status] || 0) + 1;
     return accumulator;
   }, {});
-  const hasExcluded = selectedSummaries.some((item) => item.status === "excluded");
   const cropRegion = detail && !multi ? cropRegionFor(detail.transform.plan) : null;
 
   return (
     <aside
       className="inspector"
-      style={{ ["--inspector-w" as any]: `${width}px` }}
+      style={{ "--inspector-w": `${width}px` } as CSSProperties}
       aria-label={S.inspector.title}
     >
       <div
@@ -217,18 +202,17 @@ export function Inspector({
         aria-label="调整检查器宽度"
         onPointerDown={onResizeStart}
       />
+      <div className="inspector-head">
+        <Icon name="panel-right" className="sm" />
+        <h3>{S.inspector.title}</h3>
+        <IconButton icon="x" label={S.library.sidebarCollapse} onClick={onClose} size="sm" />
+      </div>
       <div className="inspector-scroll">
-        <div className="inspector-head">
-          <Icon name="panel-right" className="sm" />
-          <h3>{S.inspector.title}</h3>
-          <IconButton icon="x" label={S.library.sidebarCollapse} onClick={onClose} size="sm" />
-        </div>
 
         {multi ? (
           <div className="stack" style={{ gap: 14 }}>
             <div className="multi-summary">
               <div className="inspector-title">{S.inspector.multiple(assetIds.length)}</div>
-              <p className="hint">{S.inspector.multipleBody}</p>
               {hiddenSelected > 0 ? (
                 <Badge tone="warning">{S.library.hiddenSelected(hiddenSelected)}</Badge>
               ) : null}
@@ -245,106 +229,6 @@ export function Inspector({
                 )}
               </div>
             </div>
-            <div className="inspector-actions">
-              <button type="button" className="btn secondary" onClick={onOpenBatch}>
-                <Icon name="tag" className="sm" />
-                {S.library.batchEdit}
-              </button>
-              <button
-                type="button"
-                className="btn subtle"
-                onClick={() => onQuickBatch({ kind: "setStatus", status: "approved" })}
-              >
-                <Icon name="check" className="sm" />
-                全部通过
-              </button>
-              <button
-                type="button"
-                className="btn subtle"
-                onClick={() => onQuickBatch({ kind: "setStatus", status: "review" })}
-              >
-                <Icon name="alert" className="sm" />
-                标记复核
-              </button>
-              <button type="button" className="btn subtle danger" onClick={() => onExclude(assetIds)}>
-                <Icon name="x" className="sm" />
-                {hasExcluded ? "排除所选" : "排除所选"}
-              </button>
-            </div>
-            <div className="inspector-section">
-              <div className="group-title">用途</div>
-              <div className="row-wrap">
-                <button
-                  type="button"
-                  className="btn sm subtle"
-                  onClick={() => onQuickBatch({ kind: "setSplit", split: "train" })}
-                >
-                  锁定训练
-                </button>
-                <button
-                  type="button"
-                  className="btn sm subtle"
-                  onClick={() => onQuickBatch({ kind: "setSplit", split: "val" })}
-                >
-                  锁定验证
-                </button>
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => onQuickBatch({ kind: "setSplit", split: null })}
-                >
-                  取消用途
-                </button>
-              </div>
-            </div>
-            <div className="inspector-section">
-              <div className="group-title">集合</div>
-              <Dropdown
-                width={230}
-                renderTrigger={(toggle) => (
-                  <button type="button" className="btn subtle wide" onClick={toggle}>
-                    <Icon name="folder" className="sm" />
-                    {S.library.addToCollection}
-                    <Icon name="chevron-down" className="sm" />
-                  </button>
-                )}
-              >
-                {(close) => (
-                  <>
-                    <MenuLabel>加入集合</MenuLabel>
-                    {collections.length === 0 ? (
-                      <div className="hint" style={{ padding: "6px 10px 10px" }}>
-                        暂无集合，可在批量操作中新建。
-                      </div>
-                    ) : (
-                      collections.map((collection) => (
-                        <MenuItem
-                          key={collection.id}
-                          icon="folder"
-                          hint={collection.count}
-                          onClick={() => {
-                            close();
-                            onQuickBatch({ kind: "addToCollection", collection: collection.id });
-                          }}
-                        >
-                          {collection.name}
-                        </MenuItem>
-                      ))
-                    )}
-                  </>
-                )}
-              </Dropdown>
-            </div>
-            <button
-              type="button"
-              className="btn ghost wide"
-              onClick={() => {
-                clearSelection();
-                setSelection([]);
-              }}
-            >
-              {S.library.clearSelection}
-            </button>
           </div>
         ) : detail ? (
           <div className="stack" style={{ gap: 14 }}>
@@ -379,9 +263,7 @@ export function Inspector({
                     }}
                     aria-hidden="true"
                   >
-                    <span className="inspector-crop-label">裁剪区域</span>
                   </div>
-                  <div className="inspector-crop-hint">原图预览 · 框内为导出与打标使用的区域</div>
                 </>
               ) : null}
             </div>
@@ -405,76 +287,25 @@ export function Inspector({
                 <Icon name="edit" className="sm" />
                 {S.inspector.openInWorkbench}
               </button>
-              <button type="button" className="btn subtle" onClick={() => void reveal(detail.summary.id)}>
-                <Icon name="folder-open" className="sm" />
-                {S.inspector.locateSource}
-              </button>
-              {detail.missing ? (
+              {detail.missing && detail.sourceRoot ? (
                 <button type="button" className="btn danger" onClick={() => void relink(detail.sourceRoot)}>
                   <Icon name="link" className="sm" />
                   {S.inspector.relink}
                 </button>
-              ) : null}
+              ) : (
+                <button type="button" className="btn subtle" disabled={detail.missing} onClick={() => void reveal(detail.summary.id)}>
+                  <Icon name="folder-open" className="sm" />
+                  {S.inspector.locateSource}
+                </button>
+              )}
             </div>
 
-            <div className="inspector-section">
-              <div className="group-title">属性</div>
-              <div className="meta-grid">
-                <div className="meta-item">
-                  <div className="k">原始尺寸</div>
-                  <div className="v">
-                    {detail.normWidth}×{detail.normHeight}
-                  </div>
-                </div>
-                <div className="meta-item">
-                  <div className="k">计划输出</div>
-                  <div className="v">
-                    {detail.summary.outWidth}×{detail.summary.outHeight}
-                  </div>
-                </div>
-                <div className="meta-item">
-                  <div className="k">格式</div>
-                  <div className="v">{detail.summary.format}</div>
-                </div>
-                <div className="meta-item">
-                  <div className="k">文件大小</div>
-                  <div className="v">{formatBytes(detail.filesize)}</div>
-                </div>
-                <div className="meta-item">
-                  <div className="k">裁掉面积</div>
-                  <div className="v">{formatPercent(detail.summary.cropRatio)}</div>
-                </div>
-                <div className="meta-item">
-                  <div className="k">用途</div>
-                  <div className="v">{splitLabel(detail.summary.splitLock)}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="inspector-section">
-              <div className="group-title">
-                {S.inspector.captionStatus}
-                <Badge>{detail.caption.mode === "tags" ? "标签" : "自然语言"}</Badge>
-              </div>
-              <div className="caption-final" style={{ maxHeight: 130, overflow: "auto" }}>
-                {detail.caption.tags.length > 0 && detail.caption.mode === "tags" ? (
-                  <div className="tag-list">
-                    {detail.caption.tags.slice(0, 24).map((tag) => (
-                      <span className="tag" key={tag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <span>{detail.caption.text || detail.caption.finalText || "（空标注）"}</span>
-                )}
-              </div>
-              <div className="caption-stats">
-                <span>{detail.caption.charCount} 字符</span>
-                <span>{detail.caption.tagCount} 标签</span>
-                <span>token {detail.caption.tokenEstimate ?? "—"}</span>
-              </div>
-            </div>
+            <InspectorProperties
+              key={JSON.stringify([detail.summary.id, detail.summary.displayVersion, detail.sourcePath, detail.missing])}
+              detail={detail}
+              projectId={project.id}
+            />
+            <InspectorCaption key={detail.summary.id} detail={detail} projectId={project.id} triggerWord={project.triggerWord} />
 
             <div className="inspector-section">
               <div className="group-title">
@@ -519,7 +350,7 @@ export function Inspector({
                 ]}
                 compact
               />
-              <div className="row" style={{ justifyContent: "space-between" }}>
+              <div className="row">
                 <button
                   type="button"
                   className={classNames("btn sm ghost", detail.summary.favorite && "active")}
@@ -528,16 +359,6 @@ export function Inspector({
                   <Icon name="star" className="sm" style={detail.summary.favorite ? { fill: "var(--warning)", color: "var(--warning)" } : undefined} />
                   {detail.summary.favorite ? "已收藏" : "收藏"}
                 </button>
-                <select
-                  className="select"
-                  style={{ width: 120, minHeight: 36 }}
-                  value={detail.summary.splitLock || ""}
-                  onChange={(event) => void update({ splitLock: event.target.value }, "已更新用途")}
-                >
-                  <option value="">未分配</option>
-                  <option value="train">锁定训练</option>
-                  <option value="val">锁定验证</option>
-                </select>
               </div>
               <label className="checkbox" style={{ fontSize: 12.5 }}>
                 <input
@@ -621,7 +442,7 @@ export function Inspector({
               </details>
             ) : null}
           </div>
-        ) : loading ? (
+        ) : loading && targetId ? (
           <div className="stack" style={{ gap: 10 }}>
             <div className="skeleton" style={{ height: 220 }} />
             <div className="skeleton" style={{ height: 18, width: "60%" }} />
@@ -647,6 +468,56 @@ export function Inspector({
         onClose={() => setExcludeOpen(false)}
       />
     </aside>
+  );
+}
+
+function InspectorCaption({ detail, projectId, triggerWord }: { detail: AssetDetail; projectId: string; triggerWord: string }) {
+  const { tags, text } = detail.caption;
+  const description = text.trim();
+  const [translations, setTranslations] = useState<ReadonlyMap<string, string>>(new Map());
+
+  useEffect(() => {
+    const phrases = description ? [...tags, description] : tags;
+    if (!phrases.length) return;
+    let cancelled = false;
+    void (async () => {
+      const library = await loadPromptLibrary(projectId).catch(() => null);
+      if (cancelled) return;
+      const resolved = new Map<string, string>();
+      if (library) {
+        for (const phrase of phrases) {
+          const translation = lookupPromptTranslation(library.dictionary, phrase);
+          if (translation) resolved.set(normalizePromptKey(phrase), translation);
+        }
+      }
+      setTranslations(resolved);
+      const missing = phrases.filter((phrase) => /[A-Za-z]/.test(phrase) && !resolved.has(normalizePromptKey(phrase)));
+      if (!missing.length) return;
+      const cached = await api.translationCacheGet(missing.slice(0, 200), "zh").catch(() => []);
+      if (cancelled || !cached.length) return;
+      setTranslations(new Map([...resolved, ...cached.map(({ source, translated }) => [normalizePromptKey(source), translated] as const)]));
+    })();
+    return () => { cancelled = true; };
+  }, [tags, description, projectId]);
+
+  const trigger = detail.summary.triggerDisabled ? "" : normalizeKey(triggerWord);
+  return (
+    <section className="inspector-section" aria-labelledby="inspector-caption-title">
+      <h4 className="group-title" id="inspector-caption-title">{S.inspector.captionStatus}</h4>
+      {tags.length || description ? (
+        <div className="tag-list">
+          {tags.map((tag) => (
+            <CaptionChip
+              key={tag}
+              text={tag}
+              translation={translations.get(normalizePromptKey(tag))}
+              className={classNames(trigger && normalizeKey(tag) === trigger && "trigger")}
+            />
+          ))}
+          {description ? <CaptionChip text={description} translation={translations.get(normalizePromptKey(description))} sentence /> : null}
+        </div>
+      ) : <p className="hint">暂无标注</p>}
+    </section>
   );
 }
 

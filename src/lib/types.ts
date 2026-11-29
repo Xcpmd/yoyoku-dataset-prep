@@ -1,4 +1,3 @@
-export type Page = "library" | "workbench" | "quality" | "export" | "settings";
 export type ReviewStatus = "pending" | "approved" | "review" | "excluded";
 export type CaptionMode = "tags" | "nl" | "mixed";
 export type SplitLock = "train" | "val" | null;
@@ -234,6 +233,24 @@ export interface AssetDetail {
   history: HistoryEntry[];
   importedAt: string;
   filesize: number;
+}
+
+export interface ImageColorInfo {
+  sourceMode: string;
+  colorSpace: string | null;
+  icc: boolean;
+  iccDescription: string | null;
+  hasAlpha: boolean;
+  luminance: number[];
+  red: number[];
+  green: number[];
+  blue: number[];
+  darkRatio: number;
+  brightRatio: number;
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  colorfulness: number;
 }
 
 export interface AssetFilter {
@@ -672,15 +689,9 @@ export interface ExportRecordInfo {
   manifestSha256: string | null;
 }
 
-export interface JobItemError {
-  itemId: string;
-  path: string;
-  message: string;
-  code: string;
-}
-
 export interface JobInfo {
   id: string;
+  projectId: string | null;
   kind: "import" | "export" | string;
   title: string;
   status: "queued" | "running" | "completed" | "completed_with_errors" | "failed" | "paused" | "cancelled";
@@ -867,19 +878,6 @@ export interface CachedTranslation {
   provider: string;
 }
 
-export interface SuggestionInfo {
-  revisionId: string;
-  mode: CaptionMode;
-  tags: string[];
-  text: string;
-  source: string;
-  model: string;
-  modelVersion: string;
-  threshold: number | null;
-  createdAt: string;
-  status: string;
-}
-
 export interface WorkerPing {
   python: string;
   pillow: string;
@@ -961,13 +959,6 @@ export interface CaptionPreviewResult {
   stats: { charCount: number; tagCount: number; tokenEstimate: number | null; tokenizerNote: string };
   charCount: number;
   tagCount: number;
-}
-
-export interface ConvertPreview {
-  targetMode: CaptionMode;
-  tags: string[];
-  text: string;
-  note: string;
 }
 
 export interface TrainingEntry {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
 import type { PromptLibraryEntry } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
-import { classNames, formatNumber } from "../../lib/utils";
+import { formatNumber } from "../../lib/utils";
 import { notifyPromptLibraryUpdated, loadPromptLibrary } from "../../lib/promptDictionary";
 import { Icon } from "../../components/Icon";
 import {
@@ -12,6 +12,7 @@ import {
   Field,
   Modal,
   Notice,
+  SearchField,
   Spinner,
 } from "../../components/ui";
 
@@ -25,7 +26,7 @@ interface DraftEntry {
 const PAGE_SIZES = [50, 100, 200];
 
 export function PromptLibraryPage({ active }: { active: boolean }) {
-  const { project, navigate, notify } = useProject();
+  const { project, notify } = useProject();
   const [entries, setEntries] = useState<PromptLibraryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -249,10 +250,6 @@ export function PromptLibraryPage({ active }: { active: boolean }) {
             </div>
           </div>
           <div className="spacer" />
-          <button type="button" className="btn subtle" onClick={() => navigate("tag")}>
-            <Icon name="tag" />
-            返回打标
-          </button>
           <button type="button" className="btn primary" onClick={openNew}>
             <Icon name="plus" />
             新增提示词
@@ -260,25 +257,12 @@ export function PromptLibraryPage({ active }: { active: boolean }) {
         </div>
 
         <div className="prompt-toolbar">
-          <div className="search-box">
-            <Icon name="search" className="sm" />
-            <input
-              className="input"
-              value={query}
-              placeholder="搜索英文、中文或分类"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            {query ? (
-              <button
-                type="button"
-                className="search-clear"
-                aria-label="清空搜索"
-                onClick={() => setQuery("")}
-              >
-                <Icon name="x" className="sm" />
-              </button>
-            ) : null}
-          </div>
+          <SearchField
+            value={query}
+            aria-label="搜索提示词"
+            placeholder="搜索英文、中文或分类"
+            onChange={setQuery}
+          />
           <select
             className="select"
             value={category}
@@ -335,12 +319,6 @@ export function PromptLibraryPage({ active }: { active: boolean }) {
                 entries.length === 0
                   ? "首次打开打标页时会自动导入随应用分发的提示词 JSON，也可以在这里手动新增。"
                   : "换一个关键词或分类再试，或新增一条提示词。"
-              }
-              actions={
-                <button type="button" className="btn primary" onClick={openNew}>
-                  <Icon name="plus" />
-                  新增提示词
-                </button>
               }
             />
           ) : (

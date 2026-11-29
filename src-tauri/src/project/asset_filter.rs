@@ -2,6 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::model::{AssetFilter, FilterExpression, FilterMode};
 use regex::{Regex, RegexBuilder};
 use rusqlite::{functions::FunctionFlags, types::Value, Connection};
+use serde::Deserialize;
 
 pub fn compile_regex(pattern: &str, ignore_case: bool) -> AppResult<Regex> {
     if pattern.is_empty() || pattern.len() > 4096 {
@@ -126,14 +127,12 @@ impl FilterSql {
                 operator,
                 value,
                 negated,
-            } => (
-                format!(
-                    "COALESCE(({}), 0)",
-                    self.rule(field, operator, value)
-                        .map_err(|error| at_path(error, path))?
-                ),
-                *negated,
-            ),
+            } => {
+                let clause = self.rule(field, operator, value).map_err(|error| at_path(error, path))?;
+                // 未分析色阶时占比未知，取反或参与组合后仍遵循 SQL 的三值逻辑。
+                let clause = if field == "levels" { clause } else { format!("COALESCE(({clause}), 0)") };
+                (clause, *negated)
+            }
         };
         Ok(if negated {
             format!("(NOT {clause})")
@@ -148,6 +147,7 @@ impl FilterSql {
             return Err(invalid("请填写有效的条件值"));
         }
         match field {
+            "levels" => self.levels(operator, trimmed),
             "width" | "height" | "outWidth" | "outHeight" | "shortEdge" | "longEdge"
             | "fileSize" | "ratio" => {
                 let column = match field {
@@ -215,6 +215,39 @@ impl FilterSql {
                 self.choice(field, trimmed)
             }
         }
+    }
+
+    fn levels(&mut self, operator: &str, value: &str) -> AppResult<String> {
+        #[derive(Deserialize)]
+        struct Levels {
+            channel: String,
+            start: u8,
+            end: u8,
+            threshold: f64,
+        }
+        let levels: Levels = serde_json::from_str(value)
+            .map_err(|_| invalid("请输入 0–255 的整数色阶与 0–100% 的占比"))?;
+        if !matches!(levels.channel.as_str(), "luminance" | "red" | "green" | "blue")
+            || levels.start > levels.end
+            || !(0.0..=100.0).contains(&levels.threshold)
+        {
+            return Err(invalid("请选择有效的通道、从小到大的色阶区间和 0–100% 的占比"));
+        }
+        let comparison = match operator {
+            "gt" => ">",
+            "lt" => "<",
+            "gte" => ">=",
+            "lte" => "<=",
+            _ => return Err(invalid("请选择有效的占比比较方式")),
+        };
+        let end = u16::from(levels.end) + 1;
+        self.values.push(Value::Text(format!("$.{}[{end}]", levels.channel)));
+        self.values.push(Value::Text(format!("$.{}[{}]", levels.channel, levels.start)));
+        self.values.push(Value::Real(levels.threshold));
+        Ok(format!(
+            "((SELECT 100.0 * (json_extract(h.bins, ?) - json_extract(h.bins, ?)) / h.sample_count
+               FROM asset_histograms h WHERE h.asset_id = a.id AND a.missing = 0) {comparison} ?)"
+        ))
     }
 
     fn choice(&mut self, field: &str, value: &str) -> AppResult<String> {

@@ -5,7 +5,8 @@ import { PromptDialog } from "../../components/ui";
 import { api, normalizeError } from "../../lib/api";
 import { S } from "../../lib/strings";
 import type { AssetFilter } from "../../lib/types";
-import { classNames, emptyFilter, filterActiveCount, filterRuleCount, statusLabel } from "../../lib/utils";
+import { classNames, emptyFilter, filterActiveCount, filterRuleCount, filterUsesLevels, statusLabel } from "../../lib/utils";
+import { isActiveTask } from "../../lib/tasks";
 import { FilterDialog } from "./FilterDialog";
 import { GallerySearch, useGallerySearch } from "./GallerySearch";
 
@@ -190,6 +191,10 @@ export function DatasetFilterControls() {
 
 export function DatasetFilterChips() {
   const { chips, openFilter, clearAll } = useContext(FilterBarContext)!;
+  const { filter, jobs, setJobsOpen } = useProject();
+  const levelsJob = filterUsesLevels(filter.expression) ? jobs.find((job) => job.kind === "metrics") : undefined;
+  const levelsStatus = levelsJob && (isActiveTask(levelsJob) ? "正在分析色阶"
+    : ["failed", "completed_with_errors", "cancelled"].includes(levelsJob.status) ? "部分色阶尚未分析" : "");
   if (!chips.length) return null;
   return (
     <div className="active-filters">
@@ -203,6 +208,9 @@ export function DatasetFilterChips() {
           </button>
         </span>
       ))}
+      {levelsStatus ? (
+        <button type="button" className="btn subtle sm" onClick={() => setJobsOpen(true)}>{levelsStatus}</button>
+      ) : null}
       <button type="button" className="btn ghost sm" onClick={clearAll}>
         {S.common.clearAll}
       </button>

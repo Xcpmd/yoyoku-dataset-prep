@@ -9,6 +9,7 @@
 像素数据只通过项目缓存文件交换，stdout 仅用于协议消息。stderr 写入日志。
 """
 import io
+from itertools import accumulate
 import json
 import math
 import os
@@ -73,7 +74,7 @@ def parse_color(value):
 
 
 def has_alpha(im):
-    return im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+    return im.mode in ("RGBA", "LA", "PA", "RGBa", "La") or "transparency" in im.info
 
 
 def load_normalized(path, draft_max=None, max_pixels=MAX_PIXELS, single_frame=False):
@@ -99,14 +100,17 @@ def load_normalized(path, draft_max=None, max_pixels=MAX_PIXELS, single_frame=Fa
         )
     if single_frame and frames > 1:
         raise OpError("UNSUPPORTED_FORMAT", "多帧图片不支持导入")
-    orientation = 1
+    source_mode = source.mode
     icc_bytes = source.info.get("icc_profile")
     try:
-        orientation = int(source.getexif().get(274, 1) or 1)
+        exif = source.getexif()
+        orientation = int(exif.get(274, 1) or 1)
+        exif_color_space = exif.get_ifd(34665).get(40961)
     except Exception:
         orientation = 1
+        exif_color_space = None
+    tagged_srgb = "srgb" in source.info or exif_color_space == 1
 
-    alpha_source = has_alpha(source)
     source_format = source.format or os.path.splitext(path)[1].lstrip(".").upper()
     if draft_max and str(source_format).upper() in ("JPEG", "MPO"):
         try:
@@ -118,30 +122,35 @@ def load_normalized(path, draft_max=None, max_pixels=MAX_PIXELS, single_frame=Fa
     im.load()
 
     icc_description = None
+    color_space = "sRGB" if tagged_srgb and not icc_bytes else None
+    alpha = None
+    if has_alpha(im) and (icc_bytes or im.mode != "RGBA"):
+        alpha = im.getchannel("A") if im.mode in ("RGBA", "LA") else im.convert("RGBA").getchannel("A")
     if icc_bytes:
         try:
             src_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
-            icc_description = src_profile.profile_description or "ICC"
+            icc_description = ImageCms.getProfileDescription(src_profile).strip() or None
+            color_space = src_profile.profile.xcolor_space.strip() or None
             dst_profile = ImageCms.createProfile("sRGB")
-            working_mode = im.mode if im.mode in ("RGB", "RGBA", "L", "LA") else "RGB"
-            if im.mode != working_mode:
-                im = im.convert(working_mode)
-            im = ImageCms.profileToProfile(
-                im, src_profile, dst_profile, outputMode=working_mode, renderingIntent=0
-            )
+            if im.mode in ("1", "LA"):
+                profile_input = im.convert("L")
+            elif im.mode in ("P", "PA", "RGBA", "RGBX"):
+                profile_input = im.convert("RGB")
+            else:
+                profile_input = im
+            im = ImageCms.profileToProfile(profile_input, src_profile, dst_profile, outputMode="RGB")
         except Exception:
-            icc_description = "ICC(未转换)"
+            pass
 
-    # 统一到 RGB / RGBA，其余模式转换
-    if im.mode not in ("RGB", "RGBA", "L", "LA"):
-        if has_alpha(im):
-            im = im.convert("RGBA")
-        else:
+    if alpha is not None:
+        if im.mode not in ("RGB", "RGBA"):
             im = im.convert("RGB")
-    if im.mode == "L":
+        im.putalpha(alpha)
+    elif im.mode not in ("RGB", "RGBA"):
+        if im.mode.startswith("I;16"):
+            # Pillow 直接转 RGB 会把 255 以上的灰度截成白色。
+            im = im.convert("I").point(lambda value: value * (255 / 65535) + 0.5).convert("L")
         im = im.convert("RGB")
-    elif im.mode == "LA":
-        im = im.convert("RGBA")
 
     normalized_width, normalized_height = (
         (raw_height, raw_width) if orientation in (5, 6, 7, 8) else (raw_width, raw_height)
@@ -153,6 +162,8 @@ def load_normalized(path, draft_max=None, max_pixels=MAX_PIXELS, single_frame=Fa
         "height": normalized_height,
         "format": str(source_format).upper(),
         "mode": im.mode,
+        "sourceMode": source_mode,
+        "colorSpace": color_space,
         "frames": frames,
         "hasAlpha": has_alpha(im),
         "icc": bool(icc_bytes),
@@ -345,22 +356,13 @@ def save_image(im, out_path, plan, force_format=None):
         im.save(out_path, format="PNG", optimize=True)
 
 
-def analyze_loaded(im, meta):
-    # 透明像素按白底参与哈希与统计
-    flat = flatten(im, "#ffffff") if im.mode == "RGBA" else im.convert("RGB")
-
+def analysis_proxy(flat):
     proxy = flat.copy()
     proxy.thumbnail((512, 512), Image.Resampling.LANCZOS)
-    gray = proxy.convert("L")
+    return proxy
 
-    # 拉普拉斯方差（模糊）
-    try:
-        lap = gray.filter(ImageFilter.Kernel((3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), scale=1, offset=0))
-        blur = float(ImageStat.Stat(lap).var[0])
-    except Exception:
-        blur = 0.0
 
-    histogram = gray.histogram()
+def color_statistics(proxy, gray, histogram):
     total = float(sum(histogram) or 1)
     dark_ratio = sum(histogram[0:13]) / total
     bright_ratio = sum(histogram[243:256]) / total
@@ -381,9 +383,6 @@ def analyze_loaded(im, meta):
     colorfulness = (math.hypot(rg_std, yb_std) + 0.3 * math.hypot(rg_mean, yb_mean)) / 255.0
 
     return {
-        **meta,
-        "phash": perceptual_hash(flat),
-        "blur": blur,
         "darkRatio": dark_ratio,
         "brightRatio": bright_ratio,
         "exposure": round(exposure, 5),
@@ -393,9 +392,51 @@ def analyze_loaded(im, meta):
     }
 
 
-def analyze_image(path):
-    im, meta = load_normalized(path, draft_max=1024, single_frame=True)
-    return analyze_loaded(im, meta)
+def analyze_loaded(im, meta):
+    # 透明像素按白底参与哈希与统计
+    flat = flatten(im, "#ffffff") if im.mode == "RGBA" else im
+    proxy = analysis_proxy(flat)
+    gray = proxy.convert("L")
+    luminance = gray.histogram()
+    rgb = proxy.histogram()
+    try:
+        lap = gray.filter(ImageFilter.Kernel((3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), scale=1, offset=0))
+        blur = float(ImageStat.Stat(lap).var[0])
+    except Exception:
+        blur = 0.0
+    return {
+        **meta,
+        **color_statistics(proxy, gray, luminance),
+        "histogram": {
+            "luminance": list(accumulate(luminance, initial=0)),
+            "red": list(accumulate(rgb[:256], initial=0)),
+            "green": list(accumulate(rgb[256:512], initial=0)),
+            "blue": list(accumulate(rgb[512:], initial=0)),
+        },
+        "phash": perceptual_hash(flat),
+        "blur": blur,
+    }
+
+
+def op_color_info(params):
+    im, meta = load_normalized(params["path"], draft_max=1024, single_frame=True)
+    flat = flatten(im, "#ffffff") if im.mode == "RGBA" else im
+    proxy = analysis_proxy(flat)
+    gray = proxy.convert("L")
+    luminance = gray.histogram()
+    channels = proxy.histogram()
+    return {
+        "sourceMode": meta["sourceMode"],
+        "colorSpace": meta["colorSpace"],
+        "icc": meta["icc"],
+        "iccDescription": meta["iccDescription"],
+        "hasAlpha": meta["hasAlpha"],
+        "luminance": luminance,
+        "red": channels[:256],
+        "green": channels[256:512],
+        "blue": channels[512:],
+        **color_statistics(proxy, gray, luminance),
+    }
 
 
 _DCT_TABLE = None
@@ -743,6 +784,7 @@ def op_sample(params):
 OPERATIONS = {
     "ping": op_ping,
     "analyze": op_analyze,
+    "color_info": op_color_info,
     "render": op_render,
     "thumbnail": op_thumbnail,
     "display": op_display,

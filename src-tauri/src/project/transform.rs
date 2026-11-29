@@ -445,22 +445,6 @@ pub fn ensure_display(project: &Project, worker: &WorkerPool, asset: &AssetRow) 
     Ok(format!("/display/{}/{}.webp", asset.id, version))
 }
 
-pub fn insert_initial_revision(
-    conn: &rusqlite::Connection,
-    asset_id: &str,
-    source_hash: &str,
-    plan: &TransformPlan,
-) -> AppResult<String> {
-    let id = util::new_id();
-    let hash = plan_hash(plan, source_hash);
-    conn.execute(
-        "INSERT INTO transform_revisions(id, asset_id, revision_no, kind, plan_json, plan_hash, source_hash, created_at)
-         VALUES(?1, ?2, 1, 'applied', ?3, ?4, ?5, ?6)",
-        params![id, asset_id, serde_json::to_string(plan)?, hash, source_hash, util::now_iso()],
-    )?;
-    Ok(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

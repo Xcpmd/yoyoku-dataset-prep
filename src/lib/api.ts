@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
+import { trackTask } from "./tasks";
 import type {
   ApiErrorShape,
   AppInfo,
   AppSettings,
   AssetDetail,
+  ImageColorInfo,
   AssetFilter,
   AssetPatch,
   AssetSort,
@@ -17,7 +19,6 @@ import type {
   CaptionSaveResult,
   CaptionTagState,
   CollectionInfo,
-  ConvertPreview,
   CropApplyStart,
   DedupeActionResult,
   DedupeRecycled,
@@ -29,7 +30,6 @@ import type {
   ExportPreview,
   ExportRecordInfo,
   ExportStartResult,
-  HistoryEntry,
   ImportResult,
   IssueRow,
   JobInfo,
@@ -49,7 +49,6 @@ import type {
   ScanPreview,
   ScanRequest,
   StorageStats,
-  SuggestionInfo,
   SuggestionResult,
   TaggerBatchInfo,
   TagBulkRequest,
@@ -102,12 +101,37 @@ export function normalizeError(error: unknown): ApiError {
   return new ApiError({ code: "APP_ERROR", message: String(error ?? "操作失败") });
 }
 
+const trackedCommands: Record<string, { title: string; global?: boolean }> = {
+  project_backup: { title: "备份项目" },
+  project_restore: { title: "恢复项目备份", global: true },
+  asset_relink_root: { title: "重新关联源文件" },
+  import_scan: { title: "扫描导入来源" },
+  batch_apply: { title: "应用批量编辑" },
+  caption_tag_bulk: { title: "批量编辑标签" },
+  quality_run: { title: "扫描质量问题" },
+  dedupe_scan: { title: "扫描重复图片" },
+  dedupe_recycle: { title: "回收重复图片" },
+  dedupe_restore: { title: "恢复回收图片" },
+  assets_recycle: { title: "回收图片" },
+  export_preview: { title: "导出预检" },
+  cache_clear: { title: "清理项目缓存" },
+  prompt_library_import: { title: "导入提示词库" },
+  translate_texts: { title: "翻译文本" },
+  vlm_models_discover: { title: "获取视觉模型列表", global: true },
+  vlm_model_verify: { title: "验证视觉模型", global: true },
+  vlm_prompt_test: { title: "试运行视觉模型", global: true },
+};
+
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  try {
-    return await invoke<T>(command, args);
-  } catch (error) {
-    throw normalizeError(error);
-  }
+  const run = async () => {
+    try {
+      return await invoke<T>(command, args);
+    } catch (error) {
+      throw normalizeError(error);
+    }
+  };
+  const tracked = trackedCommands[command];
+  return tracked ? trackTask(command, tracked.title, run, { global: tracked.global }) : run();
 }
 
 export const api = {
@@ -133,7 +157,6 @@ export const api = {
     triggerWord: string;
     defaultCaptionMode: string;
   }) => call<ProjectInfo>("project_create", { req }),
-  createSample: () => call<ProjectInfo>("project_create_sample"),
   openProject: (path: string) => call<ProjectInfo>("project_open", { path }),
   openRecent: (id: string) => call<ProjectInfo>("project_open_recent", { id }),
   relocateProject: (id: string, path: string) => call<ProjectInfo>("project_relocate", { id, path }),
@@ -184,9 +207,11 @@ export const api = {
     call<AssetsPage>("assets_query", {
       req: { filter, sort, offset, limit, cursor: cursor || null },
     }),
-  assetIds: (filter: AssetFilter, withinIds?: string[]) => call<string[]>("assets_ids", { filter, withinIds }),
+  assetIds: (filter: AssetFilter, withinIds?: string[], sort?: AssetSort) =>
+    call<string[]>("assets_ids", { filter, withinIds, sort }),
   validateAssetFilter: (filter: AssetFilter) => call<void>("assets_filter_validate", { filter }),
-  getAsset: (id: string) => call<AssetDetail>("asset_get", { id }),
+  getAsset: (id: string, projectId?: string) => call<AssetDetail>("asset_get", { id, projectId }),
+  assetColorInfo: (id: string, projectId: string) => call<ImageColorInfo>("asset_color_info", { id, projectId }),
   assetSummaries: (ids: string[]) => call<AssetSummary[]>("assets_summaries", { ids }),
   assetTransformPlans: (ids: string[]) => call<AssetPlanInfo[]>("assets_transform_plans", { ids }),
   updateAsset: (id: string, patch: AssetPatch) =>
@@ -194,20 +219,18 @@ export const api = {
       id,
       patch,
     }),
-  assetDisplay: (id: string) => call<string>("asset_display", { id }),
-  assetReveal: (id: string) => call<void>("asset_reveal", { id }),
+  assetReveal: (id: string, projectId: string) => call<void>("asset_reveal", { id, projectId }),
 
   batchPreview: (req: BatchRequest) => call<BatchPreview>("batch_preview", { req }),
   batchApply: (previewId: string) => call<BatchResult>("batch_apply", { previewId }),
-  undo: (expectedSeq?: number) =>
+  undo: (expectedSeq?: number, projectId?: string) =>
     call<{ label: string; seq: number; commandType: string; redoable: boolean; affectedIds: string[] } | null>(
-      "undo", { expectedSeq },
+      "undo", { expectedSeq, projectId },
     ),
   redo: () =>
     call<{ label: string; seq: number; commandType: string; redoable: boolean; affectedIds: string[] } | null>(
       "redo",
     ),
-  historyRecent: (limit = 30) => call<HistoryEntry[]>("history_recent", { limit }),
 
   listCollections: () => call<CollectionInfo[]>("collections_list"),
   createCollection: (req: {
@@ -231,8 +254,8 @@ export const api = {
 
   transformPreview: (assetId: string, plan: TransformPlan, maxSide = 1600) =>
     call<TransformPreview>("transform_preview", { req: { assetId, plan, maxSide } }),
-  transformSave: (assetId: string, plan: TransformPlan, expectedRevision: number) =>
-    call<TransformSaveResult>("transform_save", { req: { assetId, plan, expectedRevision } }),
+  transformSave: (assetId: string, plan: TransformPlan, expectedRevision: number, projectId?: string) =>
+    call<TransformSaveResult>("transform_save", { req: { assetId, plan, expectedRevision }, projectId }),
   cropApplyBatch: (req: {
     assetIds: string[];
     width: number;
@@ -254,15 +277,13 @@ export const api = {
     text: string;
     expectedRevision: number;
     source?: string;
-  }) => call<CaptionSaveResult>("caption_save", { req }),
+  }, projectId?: string) => call<CaptionSaveResult>("caption_save", { req, projectId }),
   previewCaption: (req: {
     mode: string;
     tags: string[];
     text: string;
     triggerDisabled?: boolean;
   }) => call<CaptionPreviewResult>("caption_preview", { req }),
-  convertPreview: (assetId: string, targetMode: string) =>
-    call<ConvertPreview>("caption_convert_preview", { assetId, targetMode }),
   captionTagStateGet: (assetId: string) =>
     call<CaptionTagState>("caption_tag_state_get", { assetId }),
   captionTagStateSet: (assetId: string, tagState: CaptionTagState) =>
@@ -271,20 +292,16 @@ export const api = {
     call<TagTotalsResult>("caption_tag_totals", { assetIds }),
   captionTagBulk: (req: TagBulkRequest) =>
     call<TagBulkResult>("caption_tag_bulk", { req }),
-  captionSuggestions: (assetId: string) =>
-    call<SuggestionInfo[]>("caption_suggestions", { assetId }),
   generateSuggestion: (req: {
     assetId: string;
     model?: string;
     models?: string[];
     threshold?: number;
     characterThreshold?: number;
-  }) => call<SuggestionResult>("suggestion_generate", { req }),
-  taggerBatchBegin: (models: string[]) =>
-    call<TaggerBatchInfo>("tagger_batch_begin", { req: { models } }),
-  taggerBatchEnd: () => call<void>("tagger_batch_end"),
-  applySuggestion: (revisionId: string, expectedRevision: number) =>
-    call<CaptionSaveResult>("suggestion_apply", { req: { revisionId, expectedRevision } }),
+  }, projectId?: string) => call<SuggestionResult>("suggestion_generate", { req, projectId }),
+  taggerBatchBegin: (models: string[], projectId?: string) =>
+    call<TaggerBatchInfo>("tagger_batch_begin", { req: { models }, projectId }),
+  taggerBatchEnd: (projectId?: string) => call<void>("tagger_batch_end", { projectId }),
 
   runQuality: () =>
     call<{
@@ -319,8 +336,8 @@ export const api = {
     call<DedupeActionResult>("dedupe_restore", { assetIds }),
   recycleAssets: (assetIds: string[]) =>
     call<DedupeActionResult>("assets_recycle", { assetIds }),
-  backfillMetrics: () =>
-    call<MetricsBackfillResult>("assets_metrics_backfill"),
+  backfillMetrics: (projectId: string) =>
+    call<MetricsBackfillResult>("assets_metrics_backfill", { projectId }),
 
   exportPreview: (config: ExportConfig) => call<ExportPreview>("export_preview", { config }),
   exportStart: (previewId: string) => call<ExportStartResult>("export_start", { previewId }),
@@ -333,7 +350,8 @@ export const api = {
   openExportOutput: (recordId: string) => call<void>("export_open_output", { recordId }),
 
   jobs: () => call<JobInfo[]>("jobs_list"),
-  clearFinishedJobs: () => call<number>("jobs_clear_finished"),
+  recentJobs: () => call<JobInfo[]>("jobs_list_recent"),
+  clearFinishedJobs: (projectId: string) => call<number>("jobs_clear_finished", { projectId }),
   pauseJob: (jobId: string) => call<void>("jobs_pause", { jobId }),
   resumeJob: (jobId: string) => call<ImportResult | null>("jobs_resume", { jobId }),
   cancelJob: (jobId: string) => call<void>("jobs_cancel", { jobId }),
@@ -342,7 +360,6 @@ export const api = {
   translateTexts: (texts: string[], to: "zh" | "en") =>
     call<TranslateResult>("translate_texts", { req: { texts, to } }),
 
-  promptLibraryCount: () => call<number>("prompt_library_count"),
   promptLibraryList: () => call<PromptLibraryEntry[]>("prompt_library_list"),
   promptLibraryImport: (entries: PromptLibraryEntry[]) =>
     call<number>("prompt_library_import", { entries }),

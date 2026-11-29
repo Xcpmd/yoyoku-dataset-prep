@@ -489,7 +489,7 @@ export function CanvasStage({
           />
         ) : (
           <span className="hint" style={{ paddingLeft: 6 }}>
-            裁切后视图
+            裁剪后视图
           </span>
         )}
         {mode === "compare" ? (

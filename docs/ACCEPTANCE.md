@@ -109,9 +109,8 @@
 
 ## 备份恢复证据
 
-- 普通备份：`tests/out/example-normal.zip`（219 KB，32 个条目，含 `project.json`、`database.sqlite`、`originals/`）。
-- 恢复结果：`tests/out/restore-target/Yoyoku 示例项目-恢复`；`assets=30`、`collection_assets=3`、`caption_revisions=34`、`history` 最大 seq=5。
-- 便携备份：`tests/out/example-portable.zip`；恢复结果 `portable=true`、30 张，含 `portable.json`。
+- 手动验收中，普通备份恢复了 30 张图片、3 条集合成员记录和 34 条标注修订记录。便携备份恢复了 30 张图片，且包含 `portable.json`。本地归档和恢复副本已清理。
+- 运行 `cargo test --manifest-path src-tauri/Cargo.toml --lib backup::tests` 可复验备份恢复。`normal_backup_restores_managed_original` 验证普通备份恢复托管原图，`portable_backup_restores_and_relinks_reference` 验证便携备份恢复并重写引用路径。两项测试使用仓库内的样本，并在临时目录生成备份和恢复结果。
 - 恢复实现会拒绝压缩比异常、条目数异常、展开体积超限与不安全路径；恢复失败时清理目标目录。
 
 ## 导出证据

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { Icon } from "../../components/Icon";
-import { Select } from "../../components/ui";
+import { SearchField, Select } from "../../components/ui";
 import { api, normalizeError } from "../../lib/api";
 import { S } from "../../lib/strings";
 import type { AssetFilter, RegexSearchTarget } from "../../lib/types";
@@ -107,67 +106,60 @@ export function GallerySearch({ search, inputRef }: {
   const { draft, error, update, startComposition, endComposition } = search;
   return (
     <div className="gallery-search" role="search" aria-label="搜索图片">
-      <div className="search-box gallery-search-box">
-        <Icon name="search" className="sm" />
-        <input
-          ref={inputRef}
-          id="library-search"
-          className="input"
-          placeholder={draft.regex ? "正则搜索" : "搜索图片"}
-          value={draft.input}
-          onChange={(event) => update({ input: event.target.value })}
-          onCompositionStart={startComposition}
-          onCompositionEnd={(event) => {
-            update({ input: event.currentTarget.value });
-            endComposition();
-          }}
-          onBlur={endComposition}
-          aria-label={draft.regex ? "正则搜索表达式" : S.library.searchPlaceholder}
-          aria-invalid={!!error}
-          aria-describedby={error ? "gallery-search-error" : undefined}
-          autoComplete="off"
-          spellCheck={false}
+      <SearchField
+        className="gallery-search-box"
+        inputRef={inputRef}
+        id="library-search"
+        placeholder={draft.regex ? "正则搜索" : "搜索图片"}
+        value={draft.input}
+        onChange={(input) => update({ input })}
+        onCompositionStart={startComposition}
+        onCompositionEnd={(event) => {
+          update({ input: event.currentTarget.value });
+          endComposition();
+        }}
+        onBlur={endComposition}
+        aria-label={draft.regex ? "正则搜索表达式" : S.library.searchPlaceholder}
+        aria-invalid={!!error}
+        aria-describedby={error ? "gallery-search-error" : undefined}
+        autoComplete="off"
+        spellCheck={false}
+      >
+        <button
+          type="button"
+          className="gallery-search-toggle"
+          aria-label="区分大小写"
+          title="区分大小写"
+          aria-pressed={draft.caseSensitive}
+          onClick={() => update({ caseSensitive: !draft.caseSensitive })}
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          className="gallery-search-toggle gallery-regex-toggle"
+          aria-label="正则搜索"
+          title="正则搜索"
+          aria-pressed={draft.regex}
+          onClick={() => update({ regex: !draft.regex })}
+        >
+          .*
+        </button>
+        <Select
+          className="gallery-search-target"
+          value={draft.target}
+          options={targets}
+          ariaLabel="搜索字段"
+          title="搜索字段"
+          onChange={(value) => update({ target: value as RegexSearchTarget })}
         />
-        <div className="gallery-search-options">
-          {draft.input ? (
-            <button type="button" className="gallery-search-toggle" aria-label={S.common.clear} title={S.common.clear} onClick={() => {
-              update({ input: "" });
-              inputRef.current?.focus();
-            }}>
-              <Icon name="x" className="sm" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="gallery-search-toggle"
-            aria-label="区分大小写"
-            title="区分大小写"
-            aria-pressed={draft.caseSensitive}
-            onClick={() => update({ caseSensitive: !draft.caseSensitive })}
-          >
-            Aa
-          </button>
-          <button
-            type="button"
-            className="gallery-search-toggle gallery-regex-toggle"
-            aria-label="正则搜索"
-            title="正则搜索"
-            aria-pressed={draft.regex}
-            onClick={() => update({ regex: !draft.regex })}
-          >
-            .*
-          </button>
-          <Select
-            className="gallery-search-target"
-            value={draft.target}
-            options={targets}
-            ariaLabel="搜索字段"
-            title="搜索字段"
-            onChange={(value) => update({ target: value as RegexSearchTarget })}
-          />
+      </SearchField>
+      {error ? (
+        <div id="gallery-search-error" role="alert" className="gallery-pattern-error">
+          <div>仍显示上一次有效搜索的结果。</div>
+          {error}
         </div>
-      </div>
-      {error ? <div id="gallery-search-error" role="alert" className="gallery-pattern-error">{error}</div> : null}
+      ) : null}
     </div>
   );
 }

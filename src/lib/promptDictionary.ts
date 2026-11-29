@@ -215,10 +215,6 @@ export function loadPromptLibrary(projectId = ""): Promise<PromptLibrary> {
   return cache.promise;
 }
 
-export function loadPromptDictionary(): Promise<PromptDictionary> {
-  return loadPromptLibrary().then((library) => library.dictionary);
-}
-
 export function lookupPromptTranslation(dictionary: PromptDictionary, tag: string): string | null {
   if (dictionary.size === 0) return null;
   const direct = dictionary.get(normalizePromptKey(tag));

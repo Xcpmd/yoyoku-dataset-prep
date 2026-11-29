@@ -56,18 +56,6 @@ fn caption_raw(conn: &rusqlite::Connection, revision_id: Option<&str>, default_m
     }
 }
 
-fn final_text(conn: &rusqlite::Connection, asset: &AssetRow, cfg: &CaptionConfig) -> AppResult<String> {
-    let raw = caption_raw(conn, asset.caption_revision_id.as_deref(), &cfg.default_mode);
-    Ok(finalize_caption(
-        &raw.mode,
-        &raw.tags,
-        &raw.text,
-        &cfg.trigger_word,
-        &cfg.trigger_mode,
-        asset.trigger_disabled,
-    ))
-}
-
 fn summary_from_row(
     conn: &rusqlite::Connection,
     asset: &AssetRow,
@@ -416,13 +404,14 @@ fn query_page(
 }
 
 pub fn resolve_ids(conn: &rusqlite::Connection, filter: &AssetFilter) -> AppResult<Vec<String>> {
-    resolve_ids_within(conn, filter, None)
+    resolve_ids_within(conn, filter, None, None)
 }
 
 pub fn resolve_ids_within(
     conn: &rusqlite::Connection,
     filter: &AssetFilter,
     within_ids: Option<&[String]>,
+    sort: Option<&AssetSort>,
 ) -> AppResult<Vec<String>> {
     FilterSql::compile(filter)?.run(conn, |advanced| {
         let mut parts = build_filter(filter, advanced);
@@ -430,8 +419,9 @@ pub fn resolve_ids_within(
             parts.where_sql.push_str(" AND a.id IN (SELECT value FROM json_each(?))");
             parts.params.push(rusqlite::types::Value::Text(serde_json::to_string(ids)?));
         }
+        let order = order_sql(sort.unwrap_or(&AssetSort::default()));
         let sql = format!(
-            "SELECT a.id FROM assets a {} WHERE {} ORDER BY a.sort_index ASC, a.id ASC",
+            "SELECT a.id FROM assets a {} WHERE {} ORDER BY {order}",
             parts.joins, parts.where_sql
         );
         let mut statement = conn.prepare(&sql)?;
@@ -1355,6 +1345,54 @@ mod query_tests {
     }
 
     #[test]
+    fn levels_filter_uses_inclusive_bins_and_leaves_unknown_levels_unmatched() {
+        use crate::worker::ImageHistogram;
+        let (project, parent) = project_with_assets();
+        let cumulative = |values: &[u8]| -> Vec<u32> {
+            (0..=256).map(|bin| values.iter().filter(|&&value| u16::from(value) < bin).count() as u32).collect()
+        };
+        {
+            let conn = project.conn();
+            for (id, channel) in [
+                ("asset-0", [0, 8, 16, 255]),
+                ("asset-1", [0, 8, 17, 255]),
+                ("asset-3", [0, 8, 16, 255]),
+            ] {
+                let red = cumulative(&channel);
+                let zero = cumulative(&[0, 0, 0, 0]);
+                super::super::metrics::store_histogram(&conn, id, &ImageHistogram {
+                    luminance: zero.clone(), red, green: zero.clone(), blue: zero,
+                }).unwrap();
+            }
+            conn.execute("UPDATE assets SET missing = 1 WHERE id = 'asset-3'", []).unwrap();
+        }
+        let filter = |operator: &str, start: u16, end: u16, threshold: f64, negated: bool| {
+            let mut filter = AssetFilter::default();
+            filter.expression = Some(FilterExpression::Rule {
+                field: "levels".into(), operator: operator.into(), negated,
+                value: serde_json::json!({ "channel": "red", "start": start, "end": end, "threshold": threshold }).to_string(),
+            });
+            filter
+        };
+        let sort = AssetSort::default();
+        let gt = filter("gt", 8, 16, 25.0, false);
+        let page = query(&project, &gt, &sort, 0, 1, None).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].id, "asset-0");
+        assert_eq!(resolve_ids(&project.conn(), &gt).unwrap(), vec!["asset-0"]);
+        let negated = filter("gt", 8, 16, 25.0, true);
+        assert_eq!(resolve_ids(&project.conn(), &negated).unwrap(), vec!["asset-1"]);
+        let lt = filter("lt", 8, 16, 50.0, false);
+        assert_eq!(resolve_ids(&project.conn(), &lt).unwrap(), vec!["asset-1"]);
+        let last_bin = filter("gte", 255, 255, 25.0, false);
+        assert_eq!(resolve_ids(&project.conn(), &last_bin).unwrap(), vec!["asset-0", "asset-1"]);
+        assert!(FilterSql::compile(&filter("gt", 17, 8, 10.0, false)).is_err());
+        assert!(FilterSql::compile(&filter("gt", 0, 256, 10.0, false)).is_err());
+        drop(project);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
     fn nested_filter_regex_and_pagination_use_the_same_scope() {
         let (project, parent) = project_with_assets();
         {
@@ -1389,7 +1427,12 @@ mod query_tests {
         let conn = project.read_conn().unwrap();
         assert_eq!(resolve_ids(&conn, &filter).unwrap(), ["asset-0", "asset-2"]);
         let ids = ["asset-1".into(), "asset-2".into()];
-        assert_eq!(resolve_ids_within(&conn, &filter, Some(&ids)).unwrap(), ["asset-2"]);
+        assert_eq!(resolve_ids_within(&conn, &filter, Some(&ids), None).unwrap(), ["asset-2"]);
+        let sort = AssetSort { field: "name".into(), direction: "desc".into() };
+        let page = query(&project, &filter, &sort, 0, 10, None).unwrap();
+        let sorted_ids = resolve_ids_within(&conn, &filter, None, Some(&sort)).unwrap();
+        assert_eq!(sorted_ids, ["asset-2", "asset-0"]);
+        assert_eq!(sorted_ids, page.items.into_iter().map(|item| item.id).collect::<Vec<_>>());
         filter.search_case_sensitive = true;
         assert!(resolve_ids(&conn, &filter).unwrap().is_empty());
         filter.regex_search = None;

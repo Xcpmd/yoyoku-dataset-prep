@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
-import type { ProjectInfo, RecentProject } from "../../lib/types";
+import type { RecentProject } from "../../lib/types";
 import { useRoot } from "../../app/AppProvider";
+import { TasksButton } from "../../app/JobsDrawer";
 import { S } from "../../lib/strings";
 import { formatNumber, formatRelative, shortPath, classNames } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
@@ -9,7 +10,6 @@ import {
   Badge,
   ConfirmDialog,
   Dropdown,
-  EmptyState,
   Field,
   IconButton,
   MenuItem,
@@ -17,6 +17,7 @@ import {
   Modal,
   Notice,
   Segmented,
+  SearchField,
   Spinner,
 } from "../../components/ui";
 import { WindowControls } from "../../components/WindowControls";
@@ -35,7 +36,6 @@ const TEMPLATES: { value: Template; label: string; hint: string }[] = [
 export function ProjectsPage() {
   const { recents, reloadRecents, adoptProject, notify, appInfo, pingWorker } = useRoot();
   const [search, setSearch] = useState("");
-  const searchRef = useRef<HTMLInputElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -186,7 +186,6 @@ export function ProjectsPage() {
           <img src="/app-icon.png" alt="" className="brand-image" />
           <div>
             <h1>{S.app.name}</h1>
-            <p>{S.app.tagline}</p>
           </div>
         </div>
         <div className="projects-actions">
@@ -200,8 +199,9 @@ export function ProjectsPage() {
           </button>
           <button type="button" className="btn subtle" onClick={() => setSettingsOpen(true)}>
             <Icon name="settings" />
-            设置
+            应用设置
           </button>
+          <TasksButton />
         </div>
       </div>
 
@@ -236,29 +236,13 @@ export function ProjectsPage() {
           <h2>{S.projects.title}</h2>
           <span className="count">{filtered.length}</span>
           <div className="projects-search">
-            <div className="search-box" style={{ maxWidth: "none" }}>
-              <Icon name="search" className="sm" />
-              <input
-                ref={searchRef}
-                className="input"
-                placeholder={S.projects.searchPlaceholder}
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-              {search ? (
-                <button
-                  type="button"
-                  className="search-clear"
-                  aria-label="清除搜索"
-                  onClick={() => {
-                    setSearch("");
-                    searchRef.current?.focus();
-                  }}
-                >
-                  <Icon name="x" className="sm" />
-                </button>
-              ) : null}
-            </div>
+            <SearchField
+              className="projects-search-field"
+              placeholder={S.projects.searchPlaceholder}
+              aria-label={S.projects.searchPlaceholder}
+              value={search}
+              onChange={setSearch}
+            />
           </div>
         </div>
 
@@ -269,19 +253,6 @@ export function ProjectsPage() {
             </div>
             <h2>{recents.length === 0 ? S.projects.emptyTitle : S.projects.noResults}</h2>
             <p>{recents.length === 0 ? S.projects.emptyBody : "试试其他关键词，或清除搜索查看全部项目。"}</p>
-            {recents.length === 0 ? (
-              <div className="row-wrap" style={{ justifyContent: "center", marginTop: 8 }}>
-                <button type="button" className="btn primary" onClick={() => setCreateOpen(true)}>
-                  <Icon name="plus" />
-                  {S.projects.newProject}
-                </button>
-                <button type="button" className="btn subtle" onClick={handleOpenDialog}>
-                  <Icon name="folder-open" />
-                  {S.projects.openProject}
-                </button>
-
-              </div>
-            ) : null}
           </div>
         ) : (
           <div className="recent-grid">
@@ -295,6 +266,7 @@ export function ProjectsPage() {
                   className="project-card-main"
                   onClick={() => void handleRecent(entry)}
                   disabled={busyRecent !== null}
+                  aria-label={entry.missing ? `${S.projects.locate} · ${entry.name}` : undefined}
                 >
                   <span className="project-icon">
                     {busyRecent === entry.id ? <Spinner /> : <Icon name="layers" size={22} />}
@@ -311,19 +283,7 @@ export function ProjectsPage() {
                 </button>
                 <div className="project-card-status">
                   {entry.missing ? (
-                    <>
-                      <Badge tone="danger" dot>
-                        {S.projects.missing}
-                      </Badge>
-                      <button
-                        type="button"
-                        className="btn sm secondary"
-                        onClick={() => void relocate(entry)}
-                      >
-                        <Icon name="folder-open" className="sm" />
-                        {S.projects.locate}
-                      </button>
-                    </>
+                    <Badge tone="danger" dot>{S.projects.missing} · {S.projects.locate}</Badge>
                   ) : (
                     <span className="badge neutral" style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}>
                       {shortPath(entry.path, 52)}
@@ -360,24 +320,17 @@ export function ProjectsPage() {
                         >
                           {S.projects.reveal}
                         </MenuItem>
-                        <MenuItem
-                          icon="folder"
-                          onClick={() => {
-                            close();
-                            void relocate(entry);
-                          }}
-                        >
-                          {S.projects.locate}
-                        </MenuItem>
-                        <MenuItem
-                          icon={entry.pinned ? "pin" : "pin"}
-                          onClick={() => {
-                            close();
-                            void handlePin(entry);
-                          }}
-                        >
-                          {entry.pinned ? S.projects.unpin : S.projects.pin}
-                        </MenuItem>
+                        {!entry.missing ? (
+                          <MenuItem
+                            icon="folder"
+                            onClick={() => {
+                              close();
+                              void relocate(entry);
+                            }}
+                          >
+                            {S.projects.locate}
+                          </MenuItem>
+                        ) : null}
                         <MenuSeparator />
                         <MenuItem
                           icon="trash"
@@ -398,28 +351,7 @@ export function ProjectsPage() {
           </div>
         )}
 
-        <div className="row" style={{ justifyContent: "space-between", color: "var(--faint)", fontSize: 11, marginTop: 8, flexWrap: "wrap", gap: 8 }}>
-          <span>
-            {S.app.name} {S.app.version} · 本地优先，不上传图片
-          </span>
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={async () => {
-              setCheckingWorker(true);
-              const ok = await pingWorker();
-              setCheckingWorker(false);
-              notify({
-                tone: ok ? "success" : "danger",
-                title: ok ? S.settings.workerOk : S.settings.workerFail,
-                message: ok ? appInfo?.workerPython || "运行时正常" : appInfo?.workerError || "运行时不可用",
-              });
-            }}
-          >
-            {checkingWorker ? <Spinner /> : <Icon name="tasks" className="sm" />}
-            {S.settings.testWorker}
-          </button>
-        </div>
+
       </div>
 
       <Modal

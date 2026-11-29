@@ -4,13 +4,14 @@ import { useRoot } from "./AppProvider";
 import { ProjectProvider, type LibraryView, type OpenWorkbenchOptions } from "./ProjectContext";
 import type { AssetFilter, AssetSort, CollectionInfo, JobInfo } from "../lib/types";
 import { api, normalizeError } from "../lib/api";
-import { classNames, emptyFilter } from "../lib/utils";
+import { hasActiveWorkbenchTasks } from "../lib/tasks";
+import { classNames, emptyFilter, filterUsesLevels } from "../lib/utils";
 import { S } from "../lib/strings";
 import { Icon, type IconName } from "../components/Icon";
-import { Badge, ConfirmDialog, Dropdown, IconButton, MenuItem, MenuLabel, MenuSeparator } from "../components/ui";
+import { Badge, ConfirmDialog, Dropdown, IconButton, MenuItem, MenuLabel } from "../components/ui";
 import { WindowControls } from "../components/WindowControls";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
-import { JobsDrawer } from "./JobsDrawer";
+import { TasksButton } from "./JobsDrawer";
 import { LibraryPage } from "../features/library/LibraryPage";
 import { DatasetFilterBar, DatasetFilterProvider } from "../features/library/DatasetFilterBar";
 import { WorkbenchPage } from "../features/editor/WorkbenchPage";
@@ -31,6 +32,12 @@ const NAV: { id: string; label: string; icon: IconName }[] = [
   { id: "tag", label: S.nav.tag, icon: "tag" },
   { id: "export", label: S.nav.export, icon: "export" },
 ];
+
+const UTILITY_NAV = [
+  { id: "quality", label: S.nav.quality, icon: "quality" },
+  { id: "prompts", label: S.nav.prompts, icon: "library" },
+  { id: "settings", label: S.nav.settings, icon: "settings" },
+] as const;
 
 const TERMINAL = new Set(["completed", "completed_with_errors", "failed", "cancelled"]);
 const DATASET_PAGES = new Set(["library", "crop", "tag"]);
@@ -56,7 +63,7 @@ function loadSession(projectId: string): StoredSession {
 export function ProjectShell() {
   const root = useRoot();
   const project = root.project!;
-  const { settings, updateSettings, appInfo, refreshProject, closeProject, notify, adoptProject } = root;
+  const { settings, updateSettings, appInfo, refreshProject, closeProject, notify, adoptProject, jobsOpen, setJobsOpen } = root;
 
   const stored = useRef<StoredSession>(loadSession(project.id)).current;
   const storedPage = stored.page === "workbench" ? "crop" : stored.page;
@@ -88,18 +95,19 @@ export function ProjectShell() {
   const [sequenceLabel, setSequenceLabel] = useState<string>(S.workbench.sequenceLibrary);
   const [workbenchId, setWorkbenchId] = useState<string | null>(stored.workbenchId || null);
   const workbenchIdRef = useRef(workbenchId);
+  const openedAsset = useRef<{ id: string; filter: AssetFilter } | null>(null);
   const [sequenceScope, setSequenceScope] = useState<AssetFilter | null>(null);
   const [sequenceRefresh, setSequenceRefresh] = useState(0);
+  const sequenceQuery = useMemo(() => ({ filter, sort }), [filter, sort]);
+  const [sequenceResult, setSequenceResult] = useState<{ query: typeof sequenceQuery; error: string | null } | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [librarySignal, setLibrarySignal] = useState(0);
   const [collections, setCollections] = useState<CollectionInfo[]>([]);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
-  const [jobsOpen, setJobsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [importSignal, setImportSignal] = useState(0);
   const [searchSignal, setSearchSignal] = useState(0);
-  const [closeConfirm, setCloseConfirm] = useState(false);
-  const [busyClose, setBusyClose] = useState(false);
+  const [closeConfirm, setCloseConfirm] = useState<"workbench" | "background" | null>(null);
 
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const runningJobs = jobs.filter((job) => ["running", "queued", "paused"].includes(job.status));
@@ -113,6 +121,7 @@ export function ProjectShell() {
 
   const navigate = useCallback((next: string) => {
     if (next !== "crop") setSequenceScope(null);
+    if (next !== "crop" && next !== "tag") openedAsset.current = null;
     setPage(next);
     setVisited((current) => {
       if (current.has(next)) return current;
@@ -142,41 +151,54 @@ export function ProjectShell() {
 
   const refreshSequence = useCallback(() => {
     setSequenceScope(null);
+    setSequenceResult((current) => current?.error ? null : current);
     setSequenceRefresh((value) => value + 1);
   }, []);
 
   const openWorkbench = useCallback(
     (id: string, options?: OpenWorkbenchOptions) => {
+      if (options?.singleCrop || options?.destination) openedAsset.current = { id, filter };
+      if (options?.singleCrop) setCropMode("single");
       if (options?.sequence && options.sequence.length > 0) {
         const ids = new Set(options.sequence);
         setSequenceState(ids.has(id) ? [...ids] : [id, ...ids]);
         setSequenceLabel(options.label || S.workbench.sequenceLibrary);
         setSequenceScope(filter);
+        setSequenceResult(null);
       }
       workbenchIdRef.current = id;
       setWorkbenchId(id);
       setFocusedId(id);
-      navigate(page === "tag" ? "tag" : "crop");
+      navigate(options?.destination ?? (page === "tag" && !options?.singleCrop ? "tag" : "crop"));
     },
-    [filter, navigate, page],
+    [filter, navigate, page, setCropMode],
   );
 
   const workbenchActive = page === "tag" || (page === "crop" && cropMode === "single");
   const hasScopedSequence = page === "crop" && sequenceScope === filter;
+  const currentSequenceResult = sequenceResult?.query === sequenceQuery ? sequenceResult : null;
+  const sequencePending = workbenchActive && !hasScopedSequence && !currentSequenceResult;
+  const sequenceError = workbenchActive && !hasScopedSequence ? currentSequenceResult?.error ?? null : null;
   useEffect(() => {
     if (!workbenchActive || hasScopedSequence) return;
     let cancelled = false;
     setSequenceScope(null);
+    const { filter, sort } = sequenceQuery;
     api
-      .assetIds(filter)
-      .then((ids) => {
+      .assetIds(filter, undefined, sort)
+      .then((results) => {
         if (cancelled) return;
+        const opened = openedAsset.current;
+        const ids = opened?.filter === filter && !results.includes(opened.id)
+          ? [opened.id, ...results]
+          : results;
         const current = workbenchIdRef.current;
         const next = current && ids.includes(current) ? current : ids[0] ?? null;
         setSequenceState((previous) =>
           previous.length === ids.length && previous.every((id, index) => id === ids[index]) ? previous : ids,
         );
         setSequenceLabel(S.workbench.sequenceLibrary);
+        setSequenceResult({ query: sequenceQuery, error: null });
         if (next !== current) {
           workbenchIdRef.current = next;
           setWorkbenchId(next);
@@ -184,12 +206,12 @@ export function ProjectShell() {
         }
       })
       .catch((error) => {
-        if (!cancelled) notify({ tone: "danger", title: "无法更新图片序列", message: normalizeError(error).message });
+        if (!cancelled) setSequenceResult({ query: sequenceQuery, error: normalizeError(error).message });
       });
     return () => {
       cancelled = true;
     };
-  }, [workbenchActive, hasScopedSequence, filter, refreshToken, librarySignal, sequenceRefresh, notify]);
+  }, [workbenchActive, hasScopedSequence, sequenceQuery, refreshToken, librarySignal, sequenceRefresh]);
 
   const bumpRefresh = useCallback(() => {
     setRefreshToken((value) => value + 1);
@@ -216,6 +238,21 @@ export function ProjectShell() {
     navigate("library");
     setImportSignal((value) => value + 1);
   }, [navigate]);
+
+  useEffect(() => {
+    if (!filterUsesLevels(filter.expression)) return;
+    let active = true;
+    void api.backfillMetrics(project.id).then(async (result) => {
+      if (!active || !result.jobId) return;
+      const latest = await api.jobs();
+      if (!active) return;
+      setJobs(latest);
+      if (latest.some((job) => job.id === result.jobId && TERMINAL.has(job.status))) bumpRefresh();
+    }).catch((error) => {
+      if (active) notify({ tone: "danger", title: "无法分析图片色阶", message: normalizeError(error).message });
+    });
+    return () => { active = false; };
+  }, [filter.expression, project.id, bumpRefresh, notify]);
 
   const requestSearch = useCallback(() => {
     if (!DATASET_PAGES.has(page)) navigate("library");
@@ -270,6 +307,11 @@ export function ProjectShell() {
     const onTerminal = async (job: JobInfo) => {
       bumpRefresh();
       await reloadCollections();
+      if (job.status === "cancelled" && (job.kind === "import" || job.kind === "export")) {
+        if (job.error?.code === "WORKER_INTERRUPTED") return;
+        notify({ message: job.kind === "import" ? "导入已取消" : "导出已取消", actionLabel: "查看任务", onAction: () => setJobsOpen(true) });
+        return;
+      }
       if (job.kind === "import") {
         const result = job.result || {};
         const success = Number(result.success || 0);
@@ -278,15 +320,15 @@ export function ProjectShell() {
         if (job.status === "failed") {
           notify({
             tone: "danger",
-            title: S.jobs.importSuccess,
+            title: "导入失败",
             message: job.error?.message || "导入失败",
             actionLabel: "查看任务",
             onAction: () => setJobsOpen(true),
           });
         } else {
           notify({
-            tone: failed > 0 ? "danger" : "success",
-            title: S.jobs.importSuccess,
+            tone: failed > 0 ? "warning" : "success",
+            title: failed > 0 ? "导入部分失败" : S.jobs.importSuccess,
             message: S.jobs.importSummary(success, skipped, failed),
             actionLabel: "查看任务",
             onAction: () => setJobsOpen(true),
@@ -296,15 +338,16 @@ export function ProjectShell() {
         if (job.status === "failed") {
           notify({
             tone: "danger",
-            title: S.jobs.exportSuccess,
+            title: "导出失败",
             message: job.error?.message || "导出失败",
           });
         } else {
+          const partial = job.status === "completed_with_errors";
           const path = String(job.result?.outputPath || "");
           const total = Number(job.result?.counts?.total || job.total || 0);
           notify({
-            tone: "success",
-            title: S.jobs.exportSuccess,
+            tone: partial ? "warning" : "success",
+            title: partial ? "导出部分失败" : S.jobs.exportSuccess,
             message: path || S.jobs.exportSummary(total),
           });
         }
@@ -314,20 +357,20 @@ export function ProjectShell() {
         if (job.status === "cancelled") {
           notify({
             tone: "warning",
-            title: "裁切已取消",
+            title: "裁剪已取消",
             message: `已完成 ${success} 张${failed > 0 ? `，失败 ${failed} 张` : ""}`,
           });
         } else if (job.status === "failed") {
           notify({
             tone: "danger",
-            title: "裁切失败",
-            message: job.error?.message || "裁切任务失败",
+            title: "裁剪失败",
+            message: job.error?.message || "裁剪任务失败",
           });
         } else {
           notify({
             tone: failed > 0 ? "warning" : "success",
-            title: "裁切完成",
-            message: failed > 0 ? `成功 ${success} 张，失败 ${failed} 张` : `已裁切 ${success} 张图片`,
+            title: "裁剪完成",
+            message: failed > 0 ? `成功 ${success} 张，失败 ${failed} 张` : `已裁剪 ${success} 张图片`,
             actionLabel: failed > 0 ? "查看任务" : undefined,
             onAction: failed > 0 ? () => setJobsOpen(true) : undefined,
           });
@@ -346,6 +389,7 @@ export function ProjectShell() {
       }
       const jobUnlisten = await listen<JobInfo>("job:update", (event) => {
         const job = event.payload;
+        if (disposed || job.projectId !== project.id) return;
         setJobs((current) => {
           const next = current.filter((item) => item.id !== job.id);
           return [job, ...next].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
@@ -354,12 +398,16 @@ export function ProjectShell() {
         statusRef.current.set(job.id, job.status);
         if (previous && previous !== job.status && TERMINAL.has(job.status) && !TERMINAL.has(previous)) {
           void onTerminal(job);
-        } else if (!previous && TERMINAL.has(job.status) && job.status !== "cancelled") {
-          // 应用重启后发现的任务完成状态不重复提示
+        } else if (!previous && job.kind === "metrics" && TERMINAL.has(job.status)) {
+          bumpRefresh();
         }
       });
+      if (disposed) { jobUnlisten(); return; }
       unlisteners.push(jobUnlisten);
-      const assetsUnlisten = await listen("assets:changed", () => scheduleRefresh());
+      const assetsUnlisten = await listen<{ projectId: string }>("assets:changed", ({ payload }) => {
+        if (!disposed && payload.projectId === project.id) scheduleRefresh();
+      });
+      if (disposed) { assetsUnlisten(); return; }
       unlisteners.push(assetsUnlisten);
       // 导入批次提交只推入图库的增量刷新渠道，避免每个批次重算项目总计与去重。
       const importCommitUnlisten = await listen<{ projectId: string }>(
@@ -369,16 +417,17 @@ export function ProjectShell() {
           setLibrarySignal((value) => value + 1);
         },
       );
-      unlisteners.push(importCommitUnlisten);
+      if (disposed) importCommitUnlisten();
+      else unlisteners.push(importCommitUnlisten);
     };
-    void setup();
+    void setup().catch(() => undefined);
 
     return () => {
       disposed = true;
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       unlisteners.forEach((unlisten) => unlisten());
     };
-  }, [project.id, bumpRefresh, reloadCollections, reloadJobs, notify]);
+  }, [project.id, bumpRefresh, reloadCollections, reloadJobs, notify, setJobsOpen]);
 
   const undo = useCallback(async () => {
     try {
@@ -428,6 +477,7 @@ export function ProjectShell() {
   // Keyboard dispatch
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (jobsOpen || event.defaultPrevented) return;
       if (event.isComposing || event.keyCode === 229) return;
       const target = event.target as HTMLElement | null;
       const editable =
@@ -440,9 +490,6 @@ export function ProjectShell() {
       if (!mod && event.key === "Escape") {
         if (paletteOpen) {
           setPaletteOpen(false);
-          event.preventDefault();
-        } else if (jobsOpen) {
-          setJobsOpen(false);
           event.preventDefault();
         }
         return;
@@ -498,7 +545,7 @@ export function ProjectShell() {
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [paletteOpen, jobsOpen, page, filter, notify, requestImport, requestSearch, redo, undo]);
+  }, [jobsOpen, paletteOpen, page, filter, notify, requestImport, requestSearch, redo, undo]);
 
   const runQuality = useCallback(async () => {
     notify({ message: S.quality.rescanning });
@@ -566,7 +613,7 @@ export function ProjectShell() {
         run: () => requestClose(),
       },
     ],
-    [navigate, requestImport, runQuality, undo, redo, updateSettings],
+    [navigate, requestImport, runQuality, undo, redo, updateSettings, setJobsOpen],
   );
 
   const flushAndClose = useCallback(() => {
@@ -577,12 +624,14 @@ export function ProjectShell() {
   }, [closeProject]);
 
   const requestClose = useCallback(() => {
-    if (runningJobs.length > 0) {
-      setCloseConfirm(true);
+    if (hasActiveWorkbenchTasks(project.id)) {
+      setCloseConfirm("workbench");
+    } else if (runningJobs.length > 0) {
+      setCloseConfirm("background");
     } else {
       flushAndClose();
     }
-  }, [runningJobs.length, flushAndClose]);
+  }, [project.id, runningJobs.length, flushAndClose]);
 
   const openOtherProject = useCallback(async () => {
     const path = await api.pickFolder("打开项目");
@@ -622,6 +671,8 @@ export function ProjectShell() {
       setView,
       sequence,
       sequenceLabel,
+      sequencePending,
+      sequenceError,
       refreshSequence,
       workbenchId,
       openWorkbench,
@@ -631,7 +682,6 @@ export function ProjectShell() {
       reloadCollections,
       jobs,
       reloadJobs,
-      jobsOpen,
       setJobsOpen,
       paletteOpen,
       setPaletteOpen,
@@ -664,6 +714,8 @@ export function ProjectShell() {
       librarySignal,
       sequence,
       sequenceLabel,
+      sequencePending,
+      sequenceError,
       refreshSequence,
       workbenchId,
       openWorkbench,
@@ -673,7 +725,6 @@ export function ProjectShell() {
       reloadCollections,
       jobs,
       reloadJobs,
-      jobsOpen,
       paletteOpen,
       importSignal,
       requestImport,
@@ -697,8 +748,8 @@ export function ProjectShell() {
             <Dropdown
               width={260}
               align="start"
-              renderTrigger={(toggle) => (
-                <button type="button" className="project-chip" onClick={toggle} aria-haspopup="menu">
+              renderTrigger={(toggle, open) => (
+                <button type="button" className="project-chip" onClick={toggle} aria-haspopup="menu" aria-expanded={open}>
                   <Icon name="layers" className="sm" />
                   <span className="name">{project.name}</span>
                   <Badge tone="info">{projectModel}</Badge>
@@ -713,15 +764,6 @@ export function ProjectShell() {
                     {project.root}
                   </div>
                   <MenuItem
-                    icon="settings"
-                    onClick={() => {
-                      close();
-                      navigate("settings");
-                    }}
-                  >
-                    {S.nav.settings}
-                  </MenuItem>
-                  <MenuItem
                     icon="folder-open"
                     onClick={() => {
                       close();
@@ -731,10 +773,6 @@ export function ProjectShell() {
                     }}
                   >
                     {S.settings.openProjectDir}
-                  </MenuItem>
-                  <MenuSeparator />
-                  <MenuItem icon="back" onClick={() => { close(); requestClose(); }}>
-                    {S.common.closeProject}
                   </MenuItem>
                 </>
               )}
@@ -747,87 +785,36 @@ export function ProjectShell() {
                 运行时
               </span>
             ) : null}
-            <button
-              type="button"
-              className="btn icon task-button"
-              aria-label={runningJobs.length > 0 ? `${S.nav.tasks} · ${runningJobs.length} 项进行中` : S.nav.tasks}
-              title={runningJobs.length > 0 ? `${runningJobs.length} 项任务进行中` : S.nav.tasks}
-              onClick={() => setJobsOpen(true)}
-            >
-              <Icon name="tasks" />
-              {runningJobs.length > 0 ? (
-                <span className="task-dot running" />
-              ) : jobs.length > 0 ? (
-                <span className="task-dot" style={{ background: "var(--success)" }} />
-              ) : null}
-            </button>
-            <button
-              type="button"
-              className={`btn icon topbar-secondary ${page === "prompts" ? "active" : ""}`}
-              aria-label={S.nav.prompts}
-              title={S.nav.prompts}
-              onClick={() => navigate("prompts")}
-            >
-              <Icon name="library" />
-            </button>
-            <button
-              type="button"
-              className={`btn icon topbar-secondary ${page === "quality" ? "active" : ""}`}
-              aria-label={S.nav.quality}
-              title={S.nav.quality}
-              onClick={() => navigate("quality")}
-            >
-              <Icon name="quality" />
-            </button>
-            <button
-              type="button"
-              className={`btn icon topbar-secondary ${page === "settings" ? "active" : ""}`}
-              aria-label={S.nav.settings}
-              title={S.nav.settings}
-              onClick={() => navigate("settings")}
-            >
-              <Icon name="settings" />
-            </button>
+            <TasksButton compact projectTasks={jobs} />
             <Dropdown
+              className="topbar-more"
               width={220}
               align="end"
-              renderTrigger={(toggle) => (
+              renderTrigger={(toggle, open) => (
                 <button
                   type="button"
-                  className="btn icon topbar-more"
+                  className={classNames("btn icon", UTILITY_NAV.some((item) => page === item.id) && "active")}
                   aria-label="更多"
                   aria-haspopup="menu"
+                  aria-expanded={open}
                   title="更多"
                   onClick={toggle}
                 >
                   <Icon name="more" />
-                  {runningJobs.length > 0 ? <span className="task-dot running" /> : null}
                 </button>
               )}
             >
               {(close) => (
                 <>
                   <MenuLabel>更多</MenuLabel>
-                  <MenuItem
-                    icon="tasks"
-                    hint={runningJobs.length > 0 ? `${runningJobs.length} 项进行中` : jobs.length > 0 ? `${jobs.length} 项记录` : undefined}
-                    onClick={() => {
+                  {UTILITY_NAV.map((item) => (
+                    <MenuItem key={item.id} icon={item.icon} active={page === item.id} onClick={() => {
                       close();
-                      setJobsOpen(true);
-                    }}
-                  >
-                    {S.nav.tasks}
-                  </MenuItem>
-                  <MenuSeparator />
-                  <MenuItem icon="quality" onClick={() => { close(); navigate("quality"); }}>
-                    {S.nav.quality}
-                  </MenuItem>
-                  <MenuItem icon="library" onClick={() => { close(); navigate("prompts"); }}>
-                    {S.nav.prompts}
-                  </MenuItem>
-                  <MenuItem icon="settings" onClick={() => { close(); navigate("settings"); }}>
-                    {S.nav.settings}
-                  </MenuItem>
+                      navigate(item.id);
+                    }}>
+                      {item.label}
+                    </MenuItem>
+                  ))}
                 </>
               )}
             </Dropdown>
@@ -867,40 +854,25 @@ export function ProjectShell() {
                 </button>
               ))}
               <div className="nav-utility-sep" />
-              <button
-                type="button"
-                className={`nav-item nav-utility ${page === "quality" ? "active" : ""}`}
-                onClick={() => navigate("quality")}
-                aria-current={page === "quality" ? "page" : undefined}
-                title={S.nav.quality}
-              >
-                <Icon name="quality" />
-                <span className="nav-label">{S.nav.quality}</span>
-              </button>
-              <button
-                type="button"
-                className={`nav-item nav-utility ${page === "prompts" ? "active" : ""}`}
-                onClick={() => navigate("prompts")}
-                aria-current={page === "prompts" ? "page" : undefined}
-                title={S.nav.prompts}
-              >
-                <Icon name="library" />
-                <span className="nav-label">{S.nav.prompts}</span>
-              </button>
+              {UTILITY_NAV.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={classNames("nav-item nav-utility", page === item.id && "active")}
+                  onClick={() => navigate(item.id)}
+                  aria-current={page === item.id ? "page" : undefined}
+                  title={item.label}
+                >
+                  <Icon name={item.icon} />
+                  <span className="nav-label">{item.label}</span>
+                </button>
+              ))}
             </nav>
-            <div className="sidebar-foot">
-              <div className="sidebar-hint">
-                {project.triggerWord ? (
-                  <>
-                    触发词
-                    <br />
-                    <strong style={{ color: "var(--ink)" }}>{project.triggerWord}</strong>
-                  </>
-                ) : (
-                  <>本地优先。源文件只读，编辑写入项目副本。</>
-                )}
+            {project.triggerWord && (
+              <div className="sidebar-foot">
+                <div className="sidebar-hint">触发词 <strong>{project.triggerWord}</strong></div>
               </div>
-            </div>
+            )}
           </aside>
 
           <DatasetFilterProvider active={DATASET_PAGES.has(page)}>
@@ -964,39 +936,21 @@ export function ProjectShell() {
               <span>{item.label}</span>
             </button>
           ))}
-          <button
-            type="button"
-            className={classNames("bottom-nav-item", jobsOpen && "active")}
-            onClick={() => setJobsOpen(true)}
-            aria-label={runningJobs.length > 0 ? `任务 · ${runningJobs.length} 项进行中` : "任务"}
-          >
-            <span className="bottom-nav-icon">
-              <Icon name="tasks" />
-              {runningJobs.length > 0 ? <span className="bottom-nav-dot" /> : null}
-            </span>
-            <span>任务</span>
-          </button>
+          <TasksButton bottom projectTasks={jobs} />
         </nav>
 
-        <JobsDrawer />
         <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
         <ConfirmDialog
-          open={closeConfirm}
+          open={closeConfirm !== null}
           title={S.common.closeProject}
           body={
-            <div className="stack">
-              <p>当前有 {runningJobs.length} 个未完成的任务。返回项目列表不会取消这些任务，完成后的结果仍会写入项目。</p>
-              <p>建议先在任务中心等待完成，或在关闭后重新打开项目查看结果。</p>
-            </div>
+            <p>{closeConfirm === "workbench"
+              ? "返回项目列表会中断当前工作台的 AI 打标或联动裁剪。已保存的结果会保留。"
+              : "项目任务会继续在后台运行。返回项目列表后，可在「任务」中查看进度。"}</p>
           }
           confirmLabel={S.common.closeProject}
-          busy={busyClose}
-          onClose={() => setCloseConfirm(false)}
-          onConfirm={() => {
-            setBusyClose(true);
-            flushAndClose();
-            setBusyClose(false);
-          }}
+          onClose={() => setCloseConfirm(null)}
+          onConfirm={flushAndClose}
         />
       </div>
     </ProjectProvider>

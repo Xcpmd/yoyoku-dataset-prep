@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AssetDetail, AssetPatch } from "../../lib/types";
 import { S } from "../../lib/strings";
-import { classNames, formatBytes, formatDate, formatPercent, prettyPath, splitLabel } from "../../lib/utils";
+import { classNames, formatBytes, formatDate, formatPercent, prettyPath } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
 import { Badge, Notice } from "../../components/ui";
 
@@ -115,26 +115,8 @@ export function InfoPanel({
 
       <div className="form-block">
         <div className="form-block-head">
-          <Icon name="layers" className="sm" />
-          <h4>用途与触发词</h4>
-        </div>
-        <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
-          <span className="small muted">训练 / 验证</span>
-          <select
-            className="select"
-            style={{ width: 140, minHeight: 36 }}
-            value={detail.summary.splitLock || ""}
-            onChange={(event) =>
-              onPatch(
-                { splitLock: event.target.value as "" | "train" | "val" },
-                `已更新用途：${splitLabel(event.target.value || null)}`,
-              )
-            }
-          >
-            <option value="">未分配</option>
-            <option value="train">锁定训练</option>
-            <option value="val">锁定验证</option>
-          </select>
+          <Icon name="tag" className="sm" />
+          <h4>标注选项</h4>
         </div>
         <label className="checkbox">
           <input

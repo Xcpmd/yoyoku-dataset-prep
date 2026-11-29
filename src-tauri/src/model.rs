@@ -99,19 +99,6 @@ pub struct ProjectInfo {
     pub quality_scanned_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecentEntry {
-    pub id: String,
-    pub name: String,
-    pub model: String,
-    pub path: String,
-    pub image_count: i64,
-    pub last_opened: String,
-    pub pinned: bool,
-    pub missing: bool,
-}
-
 // ---------------------------------------------------------------------------
 // 变换计划
 // ---------------------------------------------------------------------------
@@ -1009,6 +996,7 @@ pub struct ExportRecordInfo {
 #[serde(rename_all = "camelCase")]
 pub struct JobInfo {
     pub id: String,
+    pub project_id: String,
     pub kind: String,
     pub title: String,
     pub status: String,
@@ -1023,8 +1011,6 @@ pub struct JobInfo {
     pub updated_at: String,
     #[serde(skip)]
     pub input: serde_json::Value,
-    #[serde(skip)]
-    pub checkpoint: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]

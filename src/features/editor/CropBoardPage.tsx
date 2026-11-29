@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
 import type { AssetSummary, CollectionInfo, TransformPlan } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
@@ -35,17 +35,21 @@ export function CropBoardPage({
     openWorkbench,
     navigate,
     notify,
-    bumpRefresh,
     refreshToken,
+    librarySignal,
     jobs,
     reloadJobs,
     setJobsOpen,
   } = useProject();
   const [assets, setAssets] = useState<AssetSummary[]>([]);
   const [plans, setPlans] = useState<PlanMap>({});
-  const [members, setMembers] = useState<Record<string, string[]>>({});
+  const [grouping, setGrouping] = useState<{ groups: CollectionInfo[]; members: Record<string, string[]> }>({
+    groups: [], members: {},
+  });
+  const { groups, members } = grouping;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [selection, setSelection] = useState<string[]>([]);
   const [linked, setLinked] = useState(false);
   const [targets, setTargets] = useState<TargetMap>({});
@@ -53,17 +57,19 @@ export function CropBoardPage({
   const [applyingGroup, setApplyingGroup] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const lastWorkbenchRef = useRef<string | null>(null);
-  const loadSeq = useRef(0);
-  /** 记录已加载的筛选与刷新代际，页面来回切换时不重复清空并重载瀑布流。 */
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const scrollTopRef = useRef(0);
   const loadedKeyRef = useRef<string | null>(null);
-  const loadedTokenRef = useRef(-1);
+  const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
   /** 每张图片串行保存，连续拖动只保留最后一个待保存方案，避免旧响应覆盖新裁剪。 */
   const commitQueues = useRef(new Map<string, { running: boolean; latest: TransformPlan | null }>());
   /** 保存用版本号，独立于 plans 状态，避免中间保存结果触发卡片视图回跳。 */
   const revisionsRef = useRef<Record<string, number>>({});
 
   const base = snapSize64(projectBaseResolution(project), 1024);
-  const groups = useMemo(() => collections.filter((collection) => collection.kind !== "query"), [collections]);
+  const filterKey = JSON.stringify(filter);
+  const groupsKey = JSON.stringify(collections.filter((collection) => collection.kind !== "query"));
+  const scopePending = loadedFilterKey !== filterKey;
   const cropJobActive = jobs.some(
     (job) => job.kind === "crop" && ["running", "queued", "paused"].includes(job.status),
   );
@@ -80,77 +86,72 @@ export function CropBoardPage({
     revisionsRef.current = next;
   }, [plans]);
 
-  const loadAssets = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const ids = Array.from(new Set(await api.assetIds(filter)));
-      if (seq !== loadSeq.current) return;
-      const matching = new Set(ids);
-      setSelection((current) => current.filter((id) => matching.has(id)));
-      setAssets([]);
-      setPlans({});
-      // 分批载入并立即呈现，首批 200 张不再等待整库摘要与配方。
-      for (let index = 0; index < ids.length; index += LOAD_CHUNK) {
-        const chunk = ids.slice(index, index + LOAD_CHUNK);
-        const [summaries, chunkPlans] = await Promise.all([
-          api.assetSummaries(chunk),
-          api.assetTransformPlans(chunk),
-        ]);
-        if (seq !== loadSeq.current) return;
-        setAssets((current) => [...current, ...summaries]);
-        setPlans((current) => {
-          const next = { ...current };
-          for (const info of chunkPlans) next[info.assetId] = { plan: info.plan, revision: info.revision };
-          return next;
-        });
-      }
-    } catch (loadError) {
-      if (seq !== loadSeq.current) return;
-      setError(normalizeError(loadError).message);
-    } finally {
-      if (seq === loadSeq.current) setLoading(false);
-    }
-  }, [filter]);
+  useLayoutEffect(() => {
+    if (active && scrollerRef.current) scrollerRef.current.scrollTop = scrollTopRef.current;
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;
-    const key = JSON.stringify(filter);
-    // 没有新的保存/裁切/筛选变化时，保留现有卡片与图片 DOM，避免来回切页重新加载。
-    if (!error && loadedKeyRef.current === key && loadedTokenRef.current === refreshToken) {
+    const key = JSON.stringify([filterKey, groupsKey, refreshToken, librarySignal]);
+    if (loadedKeyRef.current === key) {
+      setLoading(false);
+      setError(null);
       return;
     }
-    if (loadedKeyRef.current !== key) {
-      setAssets([]);
-      setPlans({});
-      setSelection([]);
-    }
-    loadedKeyRef.current = key;
-    loadedTokenRef.current = refreshToken;
-    void loadAssets();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadAssets, refreshToken, active]);
 
-  useEffect(() => {
-    if (!active) return;
-    void reloadCollections();
-  }, [reloadCollections, active]);
-
-  useEffect(() => {
-    if (!active) return;
     let cancelled = false;
-    Promise.all(
-      groups.map(async (collection) => [collection.id, await api.collectionIds(collection.id)] as const),
-    )
-      .then((entries) => {
-        if (!cancelled) setMembers(Object.fromEntries(entries));
-      })
-      .catch(() => undefined);
+    setLoading(true);
+    setError(null);
+    const load = async () => {
+      try {
+        const nextGroups: CollectionInfo[] = JSON.parse(groupsKey);
+        const [resultIds, entries] = await Promise.all([
+          api.assetIds(filter),
+          Promise.all(nextGroups.map(async (group) => [group.id, await api.collectionIds(group.id)] as const)),
+        ]);
+        if (cancelled) return;
+
+        const ids = Array.from(new Set(resultIds));
+        const nextAssets: AssetSummary[] = [];
+        const nextPlans: PlanMap = {};
+        for (let index = 0; index < ids.length; index += LOAD_CHUNK) {
+          const chunk = ids.slice(index, index + LOAD_CHUNK);
+          const [summaries, chunkPlans] = await Promise.all([
+            api.assetSummaries(chunk),
+            api.assetTransformPlans(chunk),
+          ]);
+          if (cancelled) return;
+          nextAssets.push(...summaries);
+          for (const { assetId, plan, revision } of chunkPlans) nextPlans[assetId] = { plan, revision };
+        }
+
+        // 分组、素材和配方一起更新，刷新期间保留已呈现的卡片。
+        setGrouping({ groups: nextGroups, members: Object.fromEntries(entries) });
+        setAssets((current) => {
+          const previous = new Map(current.map((asset) => [asset.id, asset]));
+          return nextAssets.map((asset) => {
+            const existing = previous.get(asset.id);
+            return existing && existing.revision > asset.revision ? existing : asset;
+          });
+        });
+        setPlans((current) => Object.fromEntries(
+          Object.entries(nextPlans).map(([id, info]) => [id, current[id]?.revision >= info.revision ? current[id] : info]),
+        ));
+        const matching = new Set(nextAssets.map((asset) => asset.id));
+        setSelection((current) => current.filter((id) => matching.has(id)));
+        loadedKeyRef.current = key;
+        setLoadedFilterKey(filterKey);
+      } catch (loadError) {
+        if (!cancelled) setError(normalizeError(loadError).message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
     return () => {
       cancelled = true;
     };
-  }, [groups, refreshToken, active]);
+  }, [active, filter, filterKey, groupsKey, refreshToken, librarySignal, loadAttempt]);
 
   useEffect(() => {
     setTargets((current) => {
@@ -199,7 +200,7 @@ export function CropBoardPage({
     const ungrouped = map.get(UNGROUPED) || [];
     if (ungrouped.length > 0) sections.push({ key: UNGROUPED, name: "未分组", collection: null, assets: ungrouped });
     return sections;
-  }, [assets, groups, members, assetGroup]);
+  }, [assets, groups, assetGroup]);
 
   // 初次加载完成后为每个分组确定折叠状态；之后尊重用户的展开/收起选择。
   useEffect(() => {
@@ -230,11 +231,11 @@ export function CropBoardPage({
   }, [active, workbenchId, assets]);
 
   // 从工作台进入的图片若位于折叠组，自动展开该组，保证当前卡片可见。
+  const workbenchGroupKey = workbenchId ? memberGroup.get(workbenchId)?.id || UNGROUPED : null;
   useEffect(() => {
-    if (!workbenchId) return;
-    const key = memberGroup.get(workbenchId)?.id || UNGROUPED;
-    setExpandedGroups((current) => (current[key] ? current : { ...current, [key]: true }));
-  }, [workbenchId, memberGroup]);
+    if (!workbenchGroupKey) return;
+    setExpandedGroups((current) => current[workbenchGroupKey] ? current : { ...current, [workbenchGroupKey]: true });
+  }, [workbenchId, workbenchGroupKey]);
 
   const saveTarget = async (groupId: string) => {
     if (!groupId || groupId === UNGROUPED) return;
@@ -268,7 +269,7 @@ export function CropBoardPage({
           ? Array.from(new Set(await api.assetIds(filter))).filter((id) => !groupedIds.has(id))
           : await api.collectionIds(section.key);
       if (targetIds.length === 0) {
-        notify({ message: "该分组没有可裁切的图片" });
+        notify({ message: "该分组没有可裁剪的图片" });
         return;
       }
       const started = await api.cropApplyBatch({
@@ -276,12 +277,12 @@ export function CropBoardPage({
         width: target.width,
         height: target.height,
         collectionId: section.key === UNGROUPED ? null : section.key,
-        title: `裁切 ${section.name} · ${target.width}×${target.height}`,
+        title: `裁剪 ${section.name} · ${target.width}×${target.height}`,
       });
       await reloadJobs();
       notify({
         tone: "success",
-        message: `已开始裁切 ${started.total} 张，进度见任务列表`,
+        message: `已开始裁剪 ${started.total} 张，进度见任务列表`,
         actionLabel: "查看任务",
         onAction: () => setJobsOpen(true),
       });
@@ -293,7 +294,7 @@ export function CropBoardPage({
       }
       notify({
         tone: "danger",
-        title: "批量裁切失败",
+        title: "批量裁剪失败",
         message: normalized.message,
       });
     } finally {
@@ -366,7 +367,7 @@ export function CropBoardPage({
     return { plan: info.plan, revision: info.revision };
   };
 
-  /** 读取单张图片的当前配方；渐进加载尚未覆盖时按需补取。 */
+  /** 读取单张图片的当前配方；缓存缺失时按需补取。 */
   const planInfoFor = async (id: string) => {
     const existing = plans[id];
     if (existing) return existing;
@@ -509,12 +510,18 @@ export function CropBoardPage({
   };
 
   return (
-    <div className="crop-board-page">
+    <div
+      className="crop-board-page"
+      ref={scrollerRef}
+      onScroll={(event) => {
+        if (active) scrollTopRef.current = event.currentTarget.scrollTop;
+      }}
+    >
       <div className="crop-board-head">
         <div>
           <h1 className="page-title">裁剪</h1>
           <div className="page-subtitle">
-            {formatNumber(assets.length)} 张有效素材 · {groups.length} 个分组 · 每个分组共享目标尺寸
+            {formatNumber(assets.length)} 张有效素材 · {groups.length} 个分组
           </div>
         </div>
         <div className="spacer" />
@@ -523,7 +530,7 @@ export function CropBoardPage({
           <button
             type="button"
             className="btn primary crop-board-next"
-            disabled={assets.length === 0}
+            disabled={scopePending || assets.length === 0}
             onClick={() => {
               const first = selection[0] || (assets.some((asset) => asset.id === workbenchId) ? workbenchId : assets[0]?.id);
               if (first) openWorkbench(first);
@@ -538,9 +545,9 @@ export function CropBoardPage({
 
       {active ? <DatasetFilterBar className="crop-board-filter" /> : null}
 
-      <div className="crop-board-toolbar">
+      <div className="crop-board-toolbar" inert={scopePending}>
         <span className={classNames("badge", selection.length > 0 ? "info" : "neutral")}>
-          {selection.length} 已选
+          已选 {selection.length} 张
         </span>
         <button type="button" className="btn subtle sm" onClick={toggleAll}>
           {allSelected ? "清空选择" : "全选"}
@@ -548,6 +555,7 @@ export function CropBoardPage({
         <button
           type="button"
           className={classNames("btn sm", linked ? "secondary" : "subtle")}
+          aria-pressed={linked}
           onClick={() => setLinked((value) => !value)}
           disabled={maxGroupSelection < 2}
           title={maxGroupSelection < 2 ? "同一分组至少选择两张图片" : "调整同组一张图片时同步到其他选中图片"}
@@ -564,17 +572,20 @@ export function CropBoardPage({
         </span>
       </div>
 
-      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {error ? (
+        <Notice tone="danger">
+          {error} <button type="button" className="btn subtle sm" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重试</button>
+        </Notice>
+      ) : null}
       {loading && assets.length === 0 ? (
         <div className="crop-board-loading"><Spinner size="lg" /> 正在载入素材…</div>
       ) : null}
 
-      <div className="crop-board-groups">
+      <div className="crop-board-groups" inert={scopePending}>
         {grouped.map((section) => {
           const target = targetFor(section.collection?.id || null);
           const collapsible = section.assets.length > GROUP_COLLAPSE_THRESHOLD;
-          // 加载期间保持展开以便渐进呈现；加载完成后按数量初始化一次折叠状态。
-          const expanded = expandedGroups[section.key] ?? true;
+          const expanded = expandedGroups[section.key] ?? !collapsible;
           const showToggle = collapsible || !expanded;
           return (
             <section className="crop-board-group" key={section.key}>
@@ -657,10 +668,10 @@ export function CropBoardPage({
                         disabled={applyBusy}
                         title={
                           applyingGroup !== null || cropJobActive
-                            ? "裁切任务进行中，请在任务列表查看进度"
+                            ? "裁剪任务进行中，请在任务列表查看进度"
                             : pendingSaves
                               ? "图片正在保存，请等待出现“已保存”后再应用"
-                              : "按目标尺寸裁切该分组，进度显示在任务列表"
+                              : "按目标尺寸裁剪该分组，进度显示在任务列表"
                         }
                         onClick={() => void applyTargetToGroup(section)}
                       >

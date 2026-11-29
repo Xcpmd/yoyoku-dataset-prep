@@ -1,11 +1,10 @@
 use crate::caption;
-use crate::db::{self, meta_get, AssetRow};
+use crate::db::{self, AssetRow};
 use crate::error::{AppError, AppResult};
 use crate::model::*;
 use crate::project::{transform, Project};
 use crate::util;
 use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -23,8 +22,6 @@ pub struct ExportItem {
     pub original_name: String,
     pub source_path: String,
     pub source_hash: String,
-    pub source_size: i64,
-    pub source_mtime: Option<String>,
     pub revision: i64,
     pub caption: String,
     pub caption_mode: String,
@@ -38,8 +35,6 @@ pub struct ExportItem {
     pub caption_path: String,
     pub width: u32,
     pub height: u32,
-    pub estimated_bytes: u64,
-    pub status: String,
 }
 
 #[derive(Debug, Clone)]
@@ -47,16 +42,6 @@ pub struct PendingExport {
     pub preview: ExportPreview,
     pub items: Vec<ExportItem>,
     pub config: ExportConfig,
-    pub config_hash: String,
-    pub created_at: String,
-}
-
-pub struct ExportRunOutcome {
-    pub record_id: String,
-    pub output_path: String,
-    pub counts: serde_json::Value,
-    pub validation: serde_json::Value,
-    pub warnings: Vec<String>,
 }
 
 fn config_hash(config: &ExportConfig) -> String {
@@ -241,7 +226,6 @@ fn sanitize_subset_dir(name: &str, index: usize) -> String {
 #[derive(Default)]
 struct SubsetPlan {
     assignments: HashMap<String, (String, String, u32, u32)>, // collectionId -> (dir,label,repeats,keep)
-    overlaps: Vec<String>,
 }
 
 /// LoRA Script 的分组结构：分组目录为 `{单图训练次数}_{组名}`。
@@ -886,8 +870,6 @@ pub fn preview(project: &Project, config: &ExportConfig) -> AppResult<PendingExp
             original_name: asset.original_name.clone(),
             source_path: source.clone(),
             source_hash: asset.content_hash.clone(),
-            source_size: asset.bytes,
-            source_mtime: asset.source_mtime.clone(),
             revision: asset.revision,
             caption: final_text,
             caption_mode: mode,
@@ -901,8 +883,6 @@ pub fn preview(project: &Project, config: &ExportConfig) -> AppResult<PendingExp
             caption_path,
             width: geometry.out_width,
             height: geometry.out_height,
-            estimated_bytes: estimate_bytes(geometry.out_width, geometry.out_height, &config.image_format),
-            status: asset.review_status.clone(),
         });
         estimated_bytes += estimate_bytes(geometry.out_width, geometry.out_height, &config.image_format);
     }
@@ -1101,8 +1081,6 @@ pub fn preview(project: &Project, config: &ExportConfig) -> AppResult<PendingExp
         preview,
         items,
         config: config.clone(),
-        config_hash: config_hash(config),
-        created_at: util::now_iso(),
     };
     // 记录快照（用于导出历史与预检指纹）
     conn.execute(
