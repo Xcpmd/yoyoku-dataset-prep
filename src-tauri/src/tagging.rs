@@ -57,30 +57,31 @@ fn tagger_root() -> Option<PathBuf> {
 }
 
 fn candidate_roots(state: &AppState) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    roots.push(download_root(state));
-    roots.push(state.install_root.join("models"));
-    let settings = state.settings();
-    if let Some(dir) = settings.models_dir.filter(|d| !d.trim().is_empty()) {
-        let path = PathBuf::from(util::expand_user_home(&dir));
-        if path.exists() {
-            roots.push(path);
+    let mut roots = vec![download_root(state)];
+    if state.settings().models_dir.is_none() {
+        roots.push(state.data_dir.join("models"));
+        if cfg!(debug_assertions) {
+            if let Some(root) = tagger_root() {
+                roots.push(root.join("models"));
+            }
         }
-    }
-    if let Some(root) = tagger_root() {
-        roots.push(root.join("models"));
     }
     roots
 }
 
-pub fn download_root(state: &AppState) -> PathBuf {
-    state.data_dir.join("models")
+pub fn default_root(state: &AppState) -> PathBuf {
+    state.install_root.join("models")
 }
 
-/// WD14 与基础图像工作进程共用设置中的 Python 运行时；
-/// 未配置时按 `YOYOKU_PYTHON`、开发机候选、PATH 的顺序解析。
+pub fn download_root(state: &AppState) -> PathBuf {
+    state.settings().models_dir.as_deref()
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| PathBuf::from(util::expand_user_home(dir)))
+        .unwrap_or_else(|| default_root(state))
+}
+
 fn tagger_python(state: &AppState) -> String {
-    crate::state::resolve_python(state.settings().python_path.as_deref())
+    state.selected_python()
 }
 
 fn model_dirs(state: &AppState) -> Vec<PathBuf> {
@@ -117,25 +118,6 @@ fn florence_model_dir(state: &AppState) -> Option<PathBuf> {
         .find(|dir| is_florence_installed(dir))
 }
 
-/**
- * Florence-2 needs torch / transformers / einops, which are not part of the
- * embedded WD14 Python. Use the explicitly configured Python, otherwise the
- * system Python from PATH.
- */
-fn florence_python(state: &AppState) -> String {
-    if let Some(path) = state
-        .settings()
-        .python_path
-        .filter(|path| !path.trim().is_empty())
-    {
-        return path;
-    }
-    std::env::var("YOYOKU_PYTHON")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "python".to_string())
-}
-
 pub fn list_models(state: &AppState) -> Vec<ModelInfo> {
     let mut models: Vec<ModelInfo> = model_dirs(state)
         .into_iter()
@@ -148,16 +130,24 @@ pub fn list_models(state: &AppState) -> Vec<ModelInfo> {
                 .replace("SmilingWolf--", "SmilingWolf / ")
                 .replace("--", " / ");
             ModelInfo {
-                id: name,
+                id: name.clone(),
                 name: display,
                 kind: "wd14-tagger".into(),
-                version: "v3 / ONNX".into(),
+                version: if name.ends_with("-v3") {
+                    "v3 / ONNX"
+                } else if name.ends_with("-v2") {
+                    "v2 / ONNX"
+                } else if name.contains("v1-4") {
+                    "v1.4 / ONNX"
+                } else {
+                    "ONNX"
+                }.into(),
                 size_bytes: util::dir_size(&dir),
                 path: dir.to_string_lossy().to_string(),
-                device: "CPU（自动检测 GPU）".into(),
+                device: "GPU/CPU".into(),
                 status: "available".into(),
                 license: "模型许可见 Hugging Face 发布页".into(),
-                note: "本地 ONNX 标签模型；由自带 Python 运行，不上传图片。".into(),
+                note: String::new(),
             }
         })
         .collect();
@@ -171,15 +161,11 @@ pub fn list_models(state: &AppState) -> Vec<ModelInfo> {
         path: florence_dir
             .as_deref()
             .map(|dir| dir.to_string_lossy().to_string())
-            .unwrap_or_else(|| download_root(state).to_string_lossy().into_owned()),
-        device: "CPU / GPU".into(),
+            .unwrap_or_default(),
+        device: "GPU/CPU".into(),
         status: if florence_dir.is_some() { "available".into() } else { "unavailable".into() },
         license: "MIT（模型卡）".into(),
-        note: if florence_dir.is_some() {
-            "权重已下载，可作为自然语言描述模型调用。需要 Python 安装 torch、transformers、einops；在设置中填写该 Python 路径后可指定。".into()
-        } else {
-            "自然语言描述模型尚未安装。可在设置中下载 Florence-2 权重，下载后即可在打标页选择。".into()
-        },
+        note: String::new(),
     });
     models.extend(crate::vlm::list_models(state));
     models
@@ -207,6 +193,14 @@ const FLORENCE_FILES: &[(&str, u64)] = &[
 ];
 
 const DOWNLOADABLE_MODELS: &[DownloadSpec] = &[
+    DownloadSpec {
+        id: "SmilingWolf--wd-v1-4-vit-tagger-v2",
+        name: "WD14 ViT Tagger v2",
+        repo: "SmilingWolf/wd-v1-4-vit-tagger-v2",
+        revision: "1f3f3e8ae769634e31e1ef696df11ec37493e4f2",
+        size: "约 356 MB",
+        files: &[("selected_tags.csv", 253_906), ("model.onnx", 373_287_959)],
+    },
     DownloadSpec {
         id: "SmilingWolf--wd-vit-tagger-v3",
         name: "WD ViT Tagger v3",
@@ -302,13 +296,160 @@ impl Drop for ActiveDownload {
     }
 }
 
-pub fn download_model_blocking(
-    app: &tauri::AppHandle,
-    root: &Path,
-    model_id: &str,
-) -> AppResult<ModelDownloadResult> {
-    use tauri::Emitter;
+static MODEL_LOCATION: parking_lot::RwLock<()> = parking_lot::RwLock::new(());
 
+pub fn change_model_root(state: &AppState, directory: Option<String>, migrate: bool) -> AppResult<Vec<String>> {
+    let _location = MODEL_LOCATION.try_write().ok_or_else(|| {
+        AppError::new("MODEL_DOWNLOAD_BUSY", "请等模型下载或目录切换完成后再试")
+    })?;
+    let target = directory.as_deref().map(PathBuf::from).unwrap_or_else(|| default_root(state));
+    if !target.is_absolute() {
+        return Err(AppError::new("MODEL_DIRECTORY", "请选择绝对路径"));
+    }
+    std::fs::create_dir_all(&target).map_err(|error| AppError::io("无法创建模型目录", error))?;
+    let target = target.canonicalize()?;
+    let sources = if migrate {
+        let mut sources = model_dirs(state);
+        if let Some(florence) = florence_model_dir(state) {
+            sources.push(florence);
+        }
+        sources
+    } else {
+        Vec::new()
+    };
+    migrate_models(&sources, &target, || state.update_settings(|settings| settings.models_dir = directory))
+}
+
+fn migrate_models(
+    sources: &[PathBuf],
+    target: &Path,
+    save: impl FnOnce() -> AppResult<()>,
+) -> AppResult<Vec<String>> {
+    let mut moves = Vec::new();
+    for source in sources {
+        let meta = std::fs::symlink_metadata(source)?;
+        let source = source.canonicalize()?;
+        let name = source.file_name().ok_or_else(|| AppError::new("MODEL_DIRECTORY", "模型路径无效"))?;
+        let destination = target.join(name);
+        if source == destination {
+            continue;
+        }
+        if target.starts_with(&source) || source.starts_with(target) || meta.is_symlink()
+            || destination.symlink_metadata().is_ok()
+        {
+            return Err(AppError::new("MODEL_DIRECTORY", format!("无法迁移模型，路径重叠或目标已存在：{}", destination.display())));
+        }
+        moves.push((source, destination));
+    }
+    if moves.is_empty() {
+        save()?;
+        return Ok(Vec::new());
+    }
+
+    let stage = tempfile::tempdir_in(target)?;
+    let mut staged = Vec::new();
+    for (index, (source, destination)) in moves.iter().enumerate() {
+        let copy = stage.path().join(index.to_string());
+        for entry in walkdir::WalkDir::new(source).follow_links(false) {
+            let entry = entry.map_err(|error| AppError::new("MODEL_DIRECTORY", error.to_string()))?;
+            let suffix = entry.path().strip_prefix(source).expect("walked model directory");
+            let path = copy.join(suffix);
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&path)?;
+            } else if entry.file_type().is_file() {
+                std::fs::copy(entry.path(), &path)?;
+            } else {
+                return Err(AppError::new("MODEL_DIRECTORY", "模型目录含有链接或特殊文件，无法自动迁移"));
+            }
+        }
+        staged.push((copy, destination));
+    }
+    let mut published = 0;
+    let result = (|| {
+        for (copy, destination) in &staged {
+            if destination.symlink_metadata().is_ok() {
+                return Err(AppError::new("MODEL_DIRECTORY", format!("目标已存在：{}", destination.display())));
+            }
+            std::fs::rename(copy, destination)?;
+            published += 1;
+        }
+        save()
+    })();
+    if let Err(error) = result {
+        for (copy, destination) in &staged[..published] {
+            let _ = std::fs::rename(destination, copy);
+        }
+        return Err(error);
+    }
+
+    let mut retained = Vec::new();
+    for (source, _) in moves {
+        // Only remove the exact model directory copied from the previous location.
+        if source.canonicalize().ok().as_ref() != Some(&source)
+            || std::fs::remove_dir_all(&source).is_err()
+        {
+            retained.push(source.to_string_lossy().into_owned());
+        }
+    }
+    Ok(retained)
+}
+
+#[cfg(test)]
+mod model_migration_tests {
+    use super::*;
+
+    #[test]
+    fn saves_new_location_only_after_copy_and_preserves_unrelated_files() {
+        let workspace = tempfile::tempdir().unwrap();
+        let previous = workspace.path().join("before");
+        let target = workspace.path().join("after");
+        let model = previous.join("wd14");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(model.join("model.onnx"), b"model").unwrap();
+        std::fs::write(previous.join("keep.txt"), b"keep").unwrap();
+        let target = target.canonicalize().unwrap();
+
+        let result = migrate_models(std::slice::from_ref(&model), &target, || {
+            assert!(model.is_dir());
+            assert_eq!(std::fs::read(target.join("wd14/model.onnx")).unwrap(), b"model");
+            Err(AppError::new("TEST", "settings write failed"))
+        });
+        assert!(result.is_err());
+        assert!(model.is_dir());
+        assert!(!target.join("wd14").exists());
+
+        let result = migrate_models(&[model.clone()], &target, || Ok(())).unwrap();
+        assert!(result.is_empty());
+        assert!(!model.exists());
+        assert!(previous.join("keep.txt").is_file());
+        assert_eq!(std::fs::read(target.join("wd14/model.onnx")).unwrap(), b"model");
+    }
+
+    #[test]
+    fn does_not_overwrite_an_existing_model() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("before/wd14");
+        let target = workspace.path().join("after");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(target.join("wd14")).unwrap();
+        std::fs::write(target.join("wd14/model.onnx"), b"existing").unwrap();
+        let result = migrate_models(&[source.clone()], &target.canonicalize().unwrap(), || {
+            panic!("a collision must not save the new model location");
+        });
+        assert!(result.is_err());
+        assert!(source.is_dir());
+        assert_eq!(std::fs::read(target.join("wd14/model.onnx")).unwrap(), b"existing");
+    }
+}
+
+pub fn download_model_blocking(app: &tauri::AppHandle, model_id: &str) -> AppResult<ModelDownloadResult> {
+    use tauri::{Emitter, Manager};
+
+    let _location = MODEL_LOCATION.try_read().ok_or_else(|| {
+        AppError::new("MODEL_DOWNLOAD_BUSY", "模型目录正在切换")
+    })?;
+    let root = download_root(&app.state::<AppState>());
     let spec = DOWNLOADABLE_MODELS
         .iter()
         .find(|spec| spec.id == model_id)
@@ -706,7 +847,7 @@ fn spawn_session(state: &AppState, model_id: &str) -> AppResult<TaggerSession> {
             )
         })?;
         (
-            florence_python(state),
+            tagger_python(state),
             adapter_script(state, "florence_infer.py")?,
             model_dir,
             false,
@@ -826,7 +967,7 @@ fn run_florence_once(state: &AppState, source: &Path) -> AppResult<FlorenceOutpu
         )
     })?;
     let script = adapter_script(state, "florence_infer.py")?;
-    let python = florence_python(state);
+    let python = tagger_python(state);
     run_florence(source, &model_dir, &script, &python)
 }
 

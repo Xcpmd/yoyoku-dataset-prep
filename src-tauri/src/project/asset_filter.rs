@@ -1,24 +1,9 @@
 use crate::error::{AppError, AppResult};
 use crate::model::{AssetFilter, FilterExpression, FilterMode};
-use regex::{Regex, RegexBuilder};
+use crate::project::user_regex::{compile_regex, match_error};
+use fancy_regex::Regex;
 use rusqlite::{functions::FunctionFlags, types::Value, Connection};
 use serde::Deserialize;
-
-pub fn compile_regex(pattern: &str, ignore_case: bool) -> AppResult<Regex> {
-    if pattern.is_empty() || pattern.len() > 4096 {
-        return Err(AppError::new(
-            "INVALID_REGEX",
-            "请输入 1 至 4096 字节的正则表达式",
-        ));
-    }
-    RegexBuilder::new(pattern)
-        .case_insensitive(ignore_case)
-        .size_limit(512 * 1024)
-        .dfa_size_limit(128 * 1024)
-        .nest_limit(32)
-        .build()
-        .map_err(|error| AppError::new("INVALID_REGEX", format!("正则表达式有误\n{error}")))
-}
 
 pub fn validate(filter: &AssetFilter) -> AppResult<()> {
     FilterSql::compile(filter).map(|_| ())
@@ -72,9 +57,12 @@ impl FilterSql {
             move |ctx| {
                 let index = ctx.get::<usize>(0)?;
                 let text = ctx.get_raw(1).as_str().unwrap_or_default();
-                Ok(patterns
-                    .get(index)
-                    .is_some_and(|pattern| pattern.is_match(text)))
+                let Some(pattern) = patterns.get(index) else {
+                    return Ok(false);
+                };
+                pattern.is_match(text).map_err(|error| {
+                    rusqlite::Error::UserFunctionError(match_error(error).into())
+                })
             },
         )?;
         let result = run(self);

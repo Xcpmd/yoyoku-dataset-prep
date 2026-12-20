@@ -20,6 +20,7 @@ pub mod quality;
 mod regex_tags;
 pub mod sample;
 pub mod transform;
+pub mod user_regex;
 
 pub const PROJECT_FILE: &str = "project.json";
 pub const LOCK_FILE: &str = ".yoyoku.lock";
@@ -206,18 +207,6 @@ pub fn default_project_settings(model: &str, template: &str, caption_mode: &str)
             "color": { "brightness": 1.0, "contrast": 1.0, "saturation": 1.0 },
             "format": "png",
             "quality": 95
-        },
-        "thresholds": {
-            "lowResolutionRatio": 0.5,
-            "extremeAspect": 3.0,
-            "cropRatio": 0.3,
-            "padRatio": 0.25,
-            "duplicateDistance": 8,
-            "duplicateWeight": 0.8,
-            "exposureRatio": 0.4,
-            "blurEnabled": false,
-            "blurThreshold": 60.0,
-            "maxCaptionChars": 320
         },
         "exportDefaults": {
             "target": "kohya",
@@ -517,7 +506,7 @@ pub fn project_info(project: &Project) -> AppResult<ProjectInfo> {
         .optional()?
         .ok_or_else(|| AppError::new("PROJECT_CORRUPT", "项目记录缺失"))?;
     let counts = project_counts(&conn)?;
-    let stale = meta_get(&conn, "quality_stale").as_deref() != Some("0");
+    let stale = quality::is_stale(&conn);
     let scanned_at = meta_get(&conn, "quality_scanned_at");
     Ok(ProjectInfo {
         id: row.0,
@@ -527,7 +516,7 @@ pub fn project_info(project: &Project) -> AppResult<ProjectInfo> {
         trigger_word: row.4,
         trigger_mode: row.5,
         default_caption_mode: row.6,
-        settings: serde_json::from_str(&row.7).unwrap_or_else(|_| serde_json::json!({})),
+        settings: without_quality_thresholds(serde_json::from_str(&row.7).unwrap_or_else(|_| serde_json::json!({}))),
         root: project.root.to_string_lossy().to_string(),
         created_at: row.8,
         updated_at: row.9,
@@ -547,7 +536,6 @@ pub struct ProjectUpdate {
     pub trigger_mode: Option<String>,
     pub default_caption_mode: Option<String>,
     pub settings: Option<serde_json::Value>,
-    pub recompute: Option<bool>,
 }
 
 pub fn update_project(project: &Project, update: &ProjectUpdate) -> AppResult<ProjectInfo> {
@@ -596,13 +584,11 @@ pub fn update_project(project: &Project, update: &ProjectUpdate) -> AppResult<Pr
         let current: String = conn.query_row("SELECT settings_json FROM project LIMIT 1", [], |row| row.get(0))?;
         let mut merged: serde_json::Value = serde_json::from_str(&current).unwrap_or_else(|_| serde_json::json!({}));
         merge_json(&mut merged, settings);
+        let merged = without_quality_thresholds(merged);
         conn.execute(
             "UPDATE project SET settings_json = ?1, updated_at = ?2",
             params![serde_json::to_string(&merged)?, util::now_iso()],
         )?;
-    }
-    if update.recompute == Some(true) {
-        db::mark_quality_stale(&conn)?;
     }
     let name: String = conn.query_row("SELECT name FROM project LIMIT 1", [], |row| row.get(0))?;
     let model: String = conn.query_row("SELECT model FROM project LIMIT 1", [], |row| row.get(0))?;
@@ -610,6 +596,13 @@ pub fn update_project(project: &Project, update: &ProjectUpdate) -> AppResult<Pr
     drop(conn);
     let _ = write_project_file(project, &name, &model, &created_at);
     project_info(project)
+}
+
+fn without_quality_thresholds(mut settings: serde_json::Value) -> serde_json::Value {
+    if let Some(settings) = settings.as_object_mut() {
+        settings.remove("thresholds");
+    }
+    settings
 }
 
 pub fn merge_json(base: &mut serde_json::Value, patch: &serde_json::Value) {

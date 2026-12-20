@@ -760,9 +760,15 @@ export function ProjectShell() {
               {(close) => (
                 <>
                   <MenuLabel>{project.name}</MenuLabel>
-                  <div className="hint" style={{ padding: "0 10px 8px", fontFamily: "var(--font-mono)" }}>
+                  <div className="hint project-menu-path">
                     {project.root}
                   </div>
+                  {project.triggerWord ? (
+                    <dl className="project-menu-trigger">
+                      <dt className="sidebar-trigger-label">{S.settings.triggerWord}</dt>
+                      <dd className="sidebar-trigger-value">{project.triggerWord}</dd>
+                    </dl>
+                  ) : null}
                   <MenuItem
                     icon="folder-open"
                     onClick={() => {
@@ -844,6 +850,7 @@ export function ProjectShell() {
                   className={`nav-item ${page === item.id ? "active" : ""}`}
                   onClick={() => navigate(item.id)}
                   aria-current={page === item.id ? "page" : undefined}
+                  aria-label={item.label}
                   title={item.label}
                 >
                   <Icon name={item.icon} />
@@ -861,6 +868,7 @@ export function ProjectShell() {
                   className={classNames("nav-item nav-utility", page === item.id && "active")}
                   onClick={() => navigate(item.id)}
                   aria-current={page === item.id ? "page" : undefined}
+                  aria-label={item.label}
                   title={item.label}
                 >
                   <Icon name={item.icon} />
@@ -869,9 +877,10 @@ export function ProjectShell() {
               ))}
             </nav>
             {project.triggerWord && (
-              <div className="sidebar-foot">
-                <div className="sidebar-hint">触发词 <strong>{project.triggerWord}</strong></div>
-              </div>
+              <dl className="sidebar-foot">
+                <dt className="sidebar-trigger-label">{S.settings.triggerWord}</dt>
+                <dd className="sidebar-trigger-value">{project.triggerWord}</dd>
+              </dl>
             )}
           </aside>
 

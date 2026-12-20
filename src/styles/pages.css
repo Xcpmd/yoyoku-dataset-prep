@@ -280,20 +280,46 @@
 }
 
 .sidebar-foot {
-  margin-top: auto;
+  margin: auto 0 0;
   padding: 8px 4px 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
-.sidebar-hint {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-subtle);
+.sidebar-trigger-label {
+  padding-inline: 8px;
   color: var(--faint);
-  font-size: 11.5px;
-  line-height: 1.55;
+  font-size: 12px;
+}
+
+.sidebar-trigger-value {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.project-menu-path {
+  padding: 0 10px 8px;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.project-menu-trigger {
+  display: none;
+  margin: 0;
+  padding: 0 10px 8px;
+  gap: 4px;
+}
+
+.app-shell.sidebar-collapsed .project-menu-trigger {
+  display: grid;
 }
 
 .main-area {
@@ -732,10 +758,14 @@
 
 .active-filters {
   display: flex;
+  flex: none;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 0 0 12px;
+  max-height: min(168px, 26vh);
+  overflow: auto;
+  padding: 3px;
+  margin: 4px 0 8px;
 }
 
 .dataset-filter-bar {
@@ -906,12 +936,53 @@
   white-space: nowrap;
 }
 
-.gallery-filter-chip-label {
+.gallery-filter-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+.gallery-filter-chip-group-label {
+  padding-inline: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.active-filters .gallery-filter-chip {
+  max-width: 100%;
+  min-width: 0;
+  gap: 0;
   padding: 0;
+}
+
+.gallery-filter-chip-label {
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 5px 4px 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: inherit;
   color: inherit;
   border: 0;
+  border-radius: inherit;
   background: none;
+  cursor: pointer;
+}
+
+.gallery-filter-chip-label:hover {
+  text-decoration: underline;
+}
+
+.gallery-filter-chip .x {
+  flex: 0 0 30px;
+  height: 30px;
   cursor: pointer;
 }
 
@@ -4106,29 +4177,7 @@ body.tag-lib-dragging .wb-rail-selection[data-tag-drop]::after {
   border: 0;
 }
 
-.vision-settings-columns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-  gap: 12px;
-}
-
-.vision-settings-panel {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-}
-
-.vision-settings-row h4,
-.vision-settings-panel p {
-  margin: 0;
-}
-
-.vision-settings-row > .btn,
-.vision-model-actions > .btn {
+.vision-settings-row > .btn {
   white-space: normal;
 }
 
@@ -4140,12 +4189,6 @@ body.tag-lib-dragging .wb-rail-selection[data-tag-drop]::after {
 
 .vision-fields input {
   width: 100%;
-}
-
-.vision-advanced > summary {
-  margin-bottom: 6px;
-  cursor: pointer;
-  font-weight: 600;
 }
 
 .vision-prompt {
@@ -4167,81 +4210,118 @@ body.tag-lib-dragging .wb-rail-selection[data-tag-drop]::after {
   color: var(--muted);
 }
 
-.vision-model-list {
+.regex-tester-anchor {
+  min-width: 0;
+  scroll-margin-top: 12px;
+}
+
+.regex-tester,
+.regex-tester fieldset,
+.regex-reference,
+.regex-workflows,
+.regex-targets,
+.regex-target,
+.regex-result {
   display: grid;
-  max-height: 200px;
-  overflow: auto;
+  gap: 10px;
+  min-width: 0;
+}
+
+.regex-tester fieldset {
   margin: 0;
   padding: 0;
-  list-style: none;
+  border: 0;
 }
 
-.vision-model-list li {
+.regex-tester .textarea {
+  min-height: 42px;
+  line-height: 1.4;
+}
+
+.regex-target {
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+
+.regex-target-heading {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding-block: 2px;
 }
 
-.vision-model-list .btn {
-  min-width: 0;
+.regex-result {
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-subtle);
+}
+
+.regex-matches {
+  list-style: decimal;
+  padding-inline-start: 20px;
+}
+
+.regex-matches > li {
+  padding-inline-start: 4px;
+}
+
+.regex-matches > li + li {
+  margin-top: 6px;
+}
+
+.regex-test-error {
+  margin-top: 8px;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
-  white-space: normal;
-  text-align: left;
 }
 
-.vision-model-list .btn.active {
-  background: var(--primary-soft);
-  color: var(--primary);
+.regex-tester .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.vision-model-actions > input {
-  flex: 1 1 180px;
-  min-width: 0;
+.regex-reference {
+  gap: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
 }
 
-.regex-guide > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  cursor: pointer;
-  list-style: none;
+.regex-reference > p {
+  margin-block: 4px 10px;
 }
 
-.regex-guide > summary::-webkit-details-marker {
-  display: none;
-}
-
-.regex-guide > summary > h3 {
-  flex: 1;
-  font-size: 15px;
-}
-
-.regex-guide[open] > summary > .icon:last-child {
-  transform: rotate(180deg);
-}
-
-.regex-guide-body {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  gap: 12px 18px;
-  margin-top: 12px;
-}
-
-.regex-guide-body > section {
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-}
-
-.regex-guide-body p {
-  margin: 8px 0;
+.regex-reference p {
   color: var(--muted);
   font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.regex-syntax-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 16px;
+}
+
+.regex-syntax-list > li,
+.regex-workflows > section {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.regex-reference h5 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 14px;
 }
 
 .regex-guide-example {
@@ -4249,21 +4329,46 @@ body.tag-lib-dragging .wb-rail-selection[data-tag-drop]::after {
   align-items: start;
   justify-content: space-between;
   gap: 6px;
-  margin: 6px 0;
   padding: 6px 8px;
   border-radius: var(--r-sm);
   background: var(--surface-subtle);
 }
 
-.regex-guide-example span {
-  color: var(--muted);
-  font-size: 12px;
+.regex-guide :is(dl, dd) {
+  margin: 0;
+  min-width: 0;
 }
 
-.regex-guide-example code {
-  display: block;
+.regex-guide dl > div {
+  display: grid;
+  grid-template-columns: minmax(3.4em, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.regex-guide dt {
+  color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.regex-guide dd,
+.regex-template-example,
+.regex-result {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.regex-template-example {
+  display: grid;
+  gap: 2px;
+}
+
+.regex-example-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
 }
 
 .regex-guide code {
@@ -4694,11 +4799,11 @@ body:has(.tasks-modal) .toast-stack {
   .nav-item.active::before {
     display: none;
   }
-  .sidebar-hint {
+  .sidebar-foot {
     display: none;
   }
-  .sidebar-foot {
-    align-items: center;
+  .project-menu-trigger {
+    display: grid;
   }
   .inspector {
     position: relative;

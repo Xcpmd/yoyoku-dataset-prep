@@ -7,6 +7,8 @@ mod exports;
 mod model;
 mod model_download;
 mod project;
+mod prompt_translation;
+mod python_env;
 mod state;
 mod tagging;
 mod vlm;
@@ -259,6 +261,9 @@ pub fn run() {
             commands::worker_ping,
             commands::worker_logs,
             commands::translate_texts,
+            commands::translation_settings_get,
+            commands::translation_settings_save,
+            commands::translation_index_test,
             commands::prompt_library_count,
             commands::prompt_library_list,
             commands::prompt_library_import,
@@ -271,6 +276,10 @@ pub fn run() {
             commands::recent_remove,
             commands::recent_pin,
             commands::dialog_pick_folder,
+            commands::dialog_pick_python,
+            commands::python_discover,
+            commands::python_select,
+            commands::python_install,
             commands::dialog_pick_images,
             commands::dialog_pick_zip,
             commands::dialog_save_zip,
@@ -293,6 +302,7 @@ pub fn run() {
             commands::assets_query,
             commands::assets_ids,
             commands::assets_filter_validate,
+            commands::regex_test,
             commands::asset_get,
             commands::asset_color_info,
             commands::asset_update,
@@ -367,6 +377,7 @@ pub fn run() {
             commands::models_catalog,
             commands::model_download,
             commands::models_open_dir,
+            commands::models_change_dir,
             commands::storage_stats,
             commands::cache_clear,
         ])

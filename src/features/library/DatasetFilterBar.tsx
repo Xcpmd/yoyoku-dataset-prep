@@ -5,17 +5,22 @@ import { PromptDialog } from "../../components/ui";
 import { api, normalizeError } from "../../lib/api";
 import { S } from "../../lib/strings";
 import type { AssetFilter } from "../../lib/types";
-import { classNames, emptyFilter, filterActiveCount, filterRuleCount, filterUsesLevels, statusLabel } from "../../lib/utils";
+import { classNames, emptyFilter, filterRuleCount, filterUsesLevels } from "../../lib/utils";
 import { isActiveTask } from "../../lib/tasks";
 import { FilterDialog } from "./FilterDialog";
 import { GallerySearch, useGallerySearch } from "./GallerySearch";
+import { buildFilterConditions, describeFilterRule, type Group, type Rule } from "./filterConditions";
+
+type FilterDialogTarget = "all" | "scope" | Rule;
 
 interface FilterBarState {
   search: ReturnType<typeof useGallerySearch>;
   inputRef: RefObject<HTMLInputElement | null>;
   filterCount: number;
-  chips: { key: string; label: string; remove: () => void }[];
-  openFilter: () => void;
+  root: Group;
+  openFilter: (target: FilterDialogTarget) => void;
+  removeRule: (rule: Rule) => void;
+  clearScope: () => void;
   clearAll: () => void;
 }
 
@@ -23,12 +28,17 @@ const FilterBarContext = createContext<FilterBarState | null>(null);
 
 export function DatasetFilterProvider({ active, children }: { active: boolean; children: ReactNode }) {
   const { filter, setFilter, sort, collections, reloadCollections, notify, searchSignal, page } = useProject();
-  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterDialog, setFilterDialog] = useState<{
+    target: FilterDialogTarget;
+    conditions: ReturnType<typeof buildFilterConditions>;
+  } | null>(null);
   const [smartFilter, setSmartFilter] = useState<AssetFilter | null>(null);
   const search = useGallerySearch(filter, setFilter);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastSearchSignal = useRef(searchSignal);
-  const filterCount = filterActiveCount(filter) - Number(!!filter.query.trim());
+  const conditions = useMemo(() => buildFilterConditions(filter), [filter]);
+  const filterCount = filterRuleCount(conditions.root) + Number(filter.recycledOnly);
+  const filterTarget = filterDialog?.target;
 
   useEffect(() => {
     if (!active || lastSearchSignal.current === searchSignal) return;
@@ -49,98 +59,32 @@ export function DatasetFilterProvider({ active, children }: { active: boolean; c
     }
   };
 
-  const activeFilterChips = useMemo(() => {
-    const chips: { key: string; label: string; remove: () => void }[] = [];
-    filter.statuses.forEach((status) =>
-      chips.push({
-        key: `status-${status}`,
-        label: statusLabel(status),
-        remove: () => setFilter({ ...filter, statuses: filter.statuses.filter((value) => value !== status) }),
-      }),
-    );
-    filter.issueLevels.forEach((level) =>
-      chips.push({
-        key: `level-${level}`,
-        label: level === "blocking" ? S.library.filterBlocking : level === "ignored" ? S.library.filterIgnored : S.library.filterSuggestion,
-        remove: () => setFilter({ ...filter, issueLevels: filter.issueLevels.filter((value) => value !== level) }),
-      }),
-    );
-    filter.orientations.forEach((orientation) =>
-      chips.push({
-        key: `orientation-${orientation}`,
-        label:
-          orientation === "landscape"
-            ? S.library.orientationLandscape
-            : orientation === "portrait"
-              ? S.library.orientationPortrait
-              : S.library.orientationSquare,
-        remove: () => setFilter({ ...filter, orientations: filter.orientations.filter((value) => value !== orientation) }),
-      }),
-    );
-    filter.collectionIds.forEach((id) => {
-      const collection = collections.find((item) => item.id === id);
-      chips.push({
-        key: `collection-${id}`,
-        label: collection?.name || "集合",
-        remove: () => setFilter({ ...filter, collectionIds: filter.collectionIds.filter((value) => value !== id) }),
-      });
-    });
-    if (filter.split) {
-      chips.push({
-        key: "split",
-        label: filter.split === "train" ? "训练" : filter.split === "val" ? "验证" : "未分配",
-        remove: () => setFilter({ ...filter, split: null }),
-      });
-    }
-    if (filter.duplicateOnly) {
-      chips.push({ key: "duplicate", label: S.library.filterDuplicate, remove: () => setFilter({ ...filter, duplicateOnly: false }) });
-    }
-    if (filter.favoriteOnly) {
-      chips.push({ key: "favorite", label: S.library.filterFavorites, remove: () => setFilter({ ...filter, favoriteOnly: false }) });
-    }
-    if (filter.hasDraft) {
-      chips.push({ key: "draft", label: S.library.filterDraft, remove: () => setFilter({ ...filter, hasDraft: false }) });
-    }
-    if (filter.recycledOnly) {
-      chips.push({ key: "recycled", label: "回收区", remove: () => setFilter({ ...filter, recycledOnly: false }) });
-    }
-    if (filter.minShortEdge) {
-      chips.push({ key: "minEdge", label: `短边 ≥ ${filter.minShortEdge}`, remove: () => setFilter({ ...filter, minShortEdge: null }) });
-    }
-    if (filter.maxShortEdge) {
-      chips.push({ key: "maxEdge", label: `短边 ≤ ${filter.maxShortEdge}`, remove: () => setFilter({ ...filter, maxShortEdge: null }) });
-    }
-    filter.issueRules.forEach((rule) => chips.push({
-      key: "issue-" + rule,
-      label: `质检 · ${rule}`,
-      remove: () => setFilter({ ...filter, issueRules: filter.issueRules.filter((value) => value !== rule) }),
-    }));
-    if (filter.expression) chips.push({
-      key: "expression",
-      label: `组合条件 · ${filterRuleCount(filter.expression)} 项`,
-      remove: () => setFilter({ ...filter, expression: null }),
-    });
-    return chips;
-  }, [filter, collections, setFilter]);
-
   return (
     <FilterBarContext.Provider value={{
       search,
       inputRef,
       filterCount,
-      chips: activeFilterChips,
-      openFilter: () => setFilterOpen(true),
+      root: conditions.root,
+      openFilter: (target) => setFilterDialog({ target, conditions }),
+      removeRule: (rule) => setFilter((current) => conditions.updateRule(current, rule, null)),
+      clearScope: () => setFilter((current) => ({ ...current, recycledOnly: false })),
       clearAll: () => {
         search.reset();
         setFilter(emptyFilter());
       },
     }}>
       {children}
-      {active && filterOpen ? (
+      {active && filterDialog && filterTarget ? (
         <FilterDialog
           filter={filter}
+          initialRoot={filterDialog.conditions.root}
+          condition={filterTarget === "all" ? undefined : filterTarget === "scope" ? { kind: "scope" } : {
+            kind: "rule",
+            node: filterTarget,
+            update: (node) => filterDialog.conditions.updateRule(filter, filterTarget, node),
+          }}
           collections={collections}
-          onClose={() => setFilterOpen(false)}
+          onClose={() => setFilterDialog(null)}
           onApply={(next) => {
             setFilter((current) => ({
               ...next,
@@ -149,11 +93,11 @@ export function DatasetFilterProvider({ active, children }: { active: boolean; c
               searchTarget: current.searchTarget,
               searchCaseSensitive: current.searchCaseSensitive,
             }));
-            setFilterOpen(false);
+            setFilterDialog(null);
           }}
           onSave={(next) => {
             setSmartFilter(next);
-            setFilterOpen(false);
+            setFilterDialog(null);
           }}
         />
       ) : null}
@@ -178,7 +122,7 @@ export function DatasetFilterControls() {
       <button
         type="button"
         className={classNames("btn", filterCount > 0 ? "secondary" : "subtle")}
-        onClick={openFilter}
+        onClick={() => openFilter("all")}
         aria-haspopup="dialog"
       >
         <Icon name="filter" />
@@ -190,24 +134,33 @@ export function DatasetFilterControls() {
 }
 
 export function DatasetFilterChips() {
-  const { chips, openFilter, clearAll } = useContext(FilterBarContext)!;
-  const { filter, jobs, setJobsOpen } = useProject();
+  const { root, filterCount, openFilter, removeRule, clearScope, clearAll } = useContext(FilterBarContext)!;
+  const { filter, collections, jobs, setJobsOpen } = useProject();
   const levelsJob = filterUsesLevels(filter.expression) ? jobs.find((job) => job.kind === "metrics") : undefined;
   const levelsStatus = levelsJob && (isActiveTask(levelsJob) ? "正在分析色阶"
     : ["failed", "completed_with_errors", "cancelled"].includes(levelsJob.status) ? "部分色阶尚未分析" : "");
-  if (!chips.length) return null;
+  if (!filterCount) return null;
+
+  const renderChildren = (group: Group): ReactNode => group.children.map((node, index) => {
+    if (node.kind === "rule") {
+      return <FilterChip key={index} label={describeFilterRule(node, collections)}
+        onEdit={() => openFilter(node)} onRemove={() => removeRule(node)} />;
+    }
+    const label = `${node.negated ? "取反 · " : ""}${node.mode === "any" ? "任一满足" : "全部满足"}`;
+    return <div className="gallery-filter-chip-group" role="group" aria-label={label} key={index}>
+      <span className="gallery-filter-chip-group-label" aria-hidden="true">{label}</span>
+      {renderChildren(node)}
+    </div>;
+  });
+
   return (
-    <div className="active-filters">
-      {chips.map((chip) => (
-        <span className="chip active" key={chip.key}>
-          {chip.key === "expression" ? (
-            <button type="button" className="gallery-filter-chip-label" onClick={openFilter}>{chip.label}</button>
-          ) : chip.label}
-          <button type="button" className="x" aria-label={`移除 ${chip.label}`} onClick={chip.remove}>
-            <Icon name="x" className="sm" />
-          </button>
-        </span>
-      ))}
+    <div className="active-filters" role="group" aria-label="当前筛选条件">
+      {filter.recycledOnly ? (
+        <FilterChip label="图片范围 · 回收区" onEdit={() => openFilter("scope")} onRemove={clearScope} />
+      ) : null}
+      {renderChildren(root.mode === "all" && !root.negated
+        ? root
+        : { kind: "group", mode: "all", negated: false, children: [root] })}
       {levelsStatus ? (
         <button type="button" className="btn subtle sm" onClick={() => setJobsOpen(true)}>{levelsStatus}</button>
       ) : null}
@@ -215,6 +168,18 @@ export function DatasetFilterChips() {
         {S.common.clearAll}
       </button>
     </div>
+  );
+}
+
+function FilterChip({ label, onEdit, onRemove }: { label: string; onEdit: () => void; onRemove: () => void }) {
+  return (
+    <span className="chip active gallery-filter-chip">
+      <button type="button" className="gallery-filter-chip-label" aria-haspopup="dialog"
+        aria-label={`修改条件：${label}`} title={label} onClick={onEdit}>{label}</button>
+      <button type="button" className="x" aria-label={`移除条件：${label}`} title="移除条件" onClick={onRemove}>
+        <Icon name="x" className="sm" />
+      </button>
+    </span>
   );
 }
 

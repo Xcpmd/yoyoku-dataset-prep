@@ -563,13 +563,7 @@ export function CropBoardPage({
           <Icon name="link" className="sm" />
           {linked ? "联动已开启" : "联动编辑"}
         </button>
-        <span className="hint">
-          {maxGroupSelection < 2
-            ? "先选同组至少 2 张"
-            : linked
-              ? `联动同组 ${maxGroupSelection} 张`
-              : `已选 ${maxGroupSelection} 张 · 拖动移动 / 滚轮缩放`}
-        </span>
+        {linked && maxGroupSelection >= 2 ? <span className="hint">同组 {maxGroupSelection} 张</span> : null}
       </div>
 
       {error ? (

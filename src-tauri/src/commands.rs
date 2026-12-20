@@ -25,6 +25,9 @@ pub async fn app_info(state: State<'_, AppState>) -> AppResult<AppInfo> {
         version: env!("CARGO_PKG_VERSION").into(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
         models_dir: tagging::download_root(&state).to_string_lossy().to_string(),
+        default_models_dir: tagging::default_root(&state).to_string_lossy().into_owned(),
+        bundled_python: state.bundled_python.to_string_lossy().into_owned(),
+        selected_python: state.selected_python(),
         worker_ready: state.worker.verified() && state.worker.last_error().is_none(),
         worker_python: state.python.clone(),
         worker_script: state.worker_script.to_string_lossy().to_string(),
@@ -60,7 +63,11 @@ pub async fn app_settings_set(state: State<'_, AppState>, settings: AppSettings)
     normalized.grid_card_min = normalized.grid_card_min.clamp(112, 168);
     normalized.inspector_width = normalized.inspector_width.clamp(280, 420);
     normalized.image_slots = normalized.image_slots.clamp(1, 8);
-    state.save_settings(&normalized)?;
+    state.update_settings(|current| {
+        normalized.models_dir = current.models_dir.clone();
+        normalized.python_path = current.python_path.clone();
+        *current = normalized.clone();
+    })?;
     Ok(normalized)
 }
 
@@ -95,6 +102,33 @@ async fn pick_folder(title: String) -> Option<String> {
 #[tauri::command]
 pub async fn dialog_pick_folder(title: Option<String>) -> AppResult<Option<String>> {
     Ok(pick_folder(title.unwrap_or_else(|| "选择文件夹".into())).await)
+}
+
+#[tauri::command]
+pub async fn dialog_pick_python() -> AppResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new().set_title("选择 Python 解释器")
+            .add_filter("Python 解释器", &["exe"])
+            .pick_file().map(|path| path.to_string_lossy().into_owned())
+    }).await.map_err(|_| AppError::new("DIALOG_ERROR", "无法打开文件选择器"))
+}
+
+#[tauri::command]
+pub async fn python_discover() -> AppResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(crate::python_env::discover)
+        .await.map_err(|_| AppError::new("PYTHON_ENVIRONMENT", "无法检测本机 Python"))
+}
+
+#[tauri::command]
+pub async fn python_select(app: tauri::AppHandle, path: Option<String>) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::python_env::select(&app.state::<AppState>(), path))
+        .await.map_err(|_| AppError::new("PYTHON_ENVIRONMENT", "无法保存解释器设置"))?
+}
+
+#[tauri::command]
+pub async fn python_install(app: tauri::AppHandle, python: String, confirmed: bool, locale: String) -> AppResult<String> {
+    tauri::async_runtime::spawn_blocking(move || crate::python_env::install(&app.state::<AppState>(), &python, confirmed, &locale))
+        .await.map_err(|_| AppError::new("PYTHON_ENVIRONMENT", "打标依赖安装中断"))?
 }
 
 #[tauri::command]
@@ -483,6 +517,13 @@ pub async fn assets_ids(
 #[tauri::command]
 pub fn assets_filter_validate(filter: AssetFilter) -> AppResult<()> {
     crate::project::asset_filter::validate(&filter)
+}
+
+#[tauri::command]
+pub async fn regex_test(req: project::user_regex::RegexTestRequest) -> AppResult<Vec<project::user_regex::RegexTestResult>> {
+    tauri::async_runtime::spawn_blocking(move || project::user_regex::test(req))
+        .await
+        .map_err(|error| AppError::msg(format!("正则试验中断：{error}")))?
 }
 
 #[tauri::command]
@@ -1004,7 +1045,7 @@ pub async fn dedupe_summary(
         let conn = project.conn();
         (
             quality::dedupe_fingerprint(&conn)?,
-            quality::effective_threshold(&conn, threshold),
+            quality::effective_threshold(threshold),
         )
     };
     if let Some(entry) = state.dedupe_cache.lock().get(&project.id) {
@@ -1402,12 +1443,10 @@ pub async fn models_catalog(state: State<'_, AppState>) -> AppResult<Vec<ModelCa
 #[tauri::command]
 pub async fn model_download(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     model_id: String,
 ) -> AppResult<ModelDownloadResult> {
-    let root = tagging::download_root(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        tagging::download_model_blocking(&app, &root, &model_id)
+        tagging::download_model_blocking(&app, &model_id)
     })
     .await
     .map_err(|error| {
@@ -1416,6 +1455,12 @@ pub async fn model_download(
             format!("模型下载线程异常：{error}"),
         )
     })?
+}
+
+#[tauri::command]
+pub async fn models_change_dir(app: tauri::AppHandle, path: Option<String>, migrate: bool) -> AppResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || tagging::change_model_root(&app.state::<AppState>(), path, migrate))
+        .await.map_err(|_| AppError::new("MODEL_DIRECTORY", "模型目录切换中断"))?
 }
 
 #[tauri::command]
@@ -1562,6 +1607,29 @@ pub struct TranslateResult {
 }
 
 #[tauri::command]
+pub async fn translation_settings_get(state: State<'_, AppState>) -> AppResult<crate::prompt_translation::PublicSettings> {
+    crate::prompt_translation::get(&state)
+}
+
+#[tauri::command]
+pub async fn translation_settings_save(
+    state: State<'_, AppState>,
+    settings: crate::prompt_translation::TranslationSettings,
+    key: Option<String>,
+) -> AppResult<crate::prompt_translation::PublicSettings> {
+    crate::prompt_translation::save(&state, settings, key)
+}
+
+#[tauri::command]
+pub async fn translation_index_test(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let translator = crate::prompt_translation::configured(&state)?
+        .ok_or_else(|| AppError::new("TRANSLATE_FAILED", "请先启用 Index-Translate"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        translator.translate(&["红色外套".into(), "(雨夜街道:1.2)".into()], "en")
+    }).await.map_err(|_| AppError::new("TRANSLATE_FAILED", "翻译测试中断"))?
+}
+
+#[tauri::command]
 pub async fn translate_texts(
     state: State<'_, AppState>,
     req: TranslateRequest,
@@ -1578,13 +1646,20 @@ pub async fn translate_texts(
     }
     let to = if req.to == "en" { "en" } else { "zh" };
     let project = state.project().ok();
+    let index = crate::prompt_translation::configured(&state)?;
+    let index_provider = index.as_ref().map(|translator| translator.cache_provider());
 
     // 先查本地翻译缓存；只把未命中的文本发送到网络。
     let mut cached: Vec<Option<prompt_library::CachedTranslation>> = vec![None; texts.len()];
     if let Some(project) = &project {
         let conn = project.conn();
         for (index, text) in texts.iter().enumerate() {
-            cached[index] = prompt_library::cache_lookup(&conn, text, to);
+            cached[index] = prompt_library::cache_lookup(&conn, text, to).filter(|item| {
+                match &index_provider {
+                    Some(provider) => item.provider == *provider,
+                    None => !item.provider.starts_with("index-translate|"),
+                }
+            });
         }
     }
     let missing_indices: Vec<usize> = cached
@@ -1603,6 +1678,51 @@ pub async fn translate_texts(
         });
     }
 
+    let missing_texts: Vec<String> = missing_indices
+        .iter()
+        .map(|index| texts[*index].clone())
+        .collect();
+    let (translations, provider) = if let Some(index) = index {
+        let translations = tauri::async_runtime::spawn_blocking(move || index.translate(&missing_texts, to))
+            .await.map_err(|_| AppError::new("TRANSLATE_FAILED", "翻译任务中断"))??;
+        (translations, index_provider.expect("configured translator has a cache provider"))
+    } else {
+        translate_legacy(&state, missing_texts, to).await?
+    };
+
+    if translations.len() != missing_indices.len() {
+        return Err(AppError::new("TRANSLATE_FAILED", "翻译服务返回数量与请求不一致").retryable(true));
+    }
+    if let Some(project) = &project {
+        let conn = project.conn();
+        for (slot, index) in missing_indices.iter().enumerate() {
+            let source = &texts[*index];
+            let translated = &translations[slot];
+            if !translated.trim().is_empty() {
+                let _ = prompt_library::cache_store(&conn, source, to, translated, &provider);
+            }
+        }
+    }
+
+    let mut result = vec![String::new(); texts.len()];
+    for (index, item) in cached.into_iter().enumerate() {
+        if let Some(item) = item {
+            result[index] = item.translated;
+        }
+    }
+    for (slot, index) in missing_indices.iter().enumerate() {
+        result[*index] = translations[slot].clone();
+    }
+    let provider = if provider.starts_with("index-translate|") { "Index-Translate".into() } else { provider };
+    let provider = if missing_indices.len() < texts.len() {
+        format!("cache+{provider}")
+    } else {
+        provider
+    };
+    Ok(TranslateResult { translations: result, provider })
+}
+
+async fn translate_legacy(state: &AppState, texts: Vec<String>, to: &str) -> AppResult<(Vec<String>, String)> {
     let script = state
         .worker_script
         .parent()
@@ -1616,17 +1736,13 @@ pub async fn translate_texts(
     }
     let python = state.python.clone();
     let settings = state.settings();
-    let missing_texts: Vec<String> = missing_indices
-        .iter()
-        .map(|index| texts[*index].clone())
-        .collect();
     let payload = serde_json::json!({
-        "texts": missing_texts,
+        "texts": texts,
         "to": to,
         "appid": settings.baidu_translate_app_id.unwrap_or_default(),
         "key": settings.baidu_translate_key.unwrap_or_default(),
     });
-    let (translations, provider) = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let mut child = util::hidden_command(&python)
             .arg("-I")
             .arg("-X")
@@ -1676,42 +1792,5 @@ pub async fn translate_texts(
         Ok((translations, provider))
     })
     .await
-    .map_err(|error| AppError::new("TRANSLATE_FAILED", format!("翻译任务失败：{error}")))??;
-
-    if translations.len() != missing_indices.len() {
-        return Err(AppError::new(
-            "TRANSLATE_FAILED",
-            "翻译服务返回数量与请求不一致",
-        )
-        .retryable(true));
-    }
-    if let Some(project) = &project {
-        let conn = project.conn();
-        for (slot, index) in missing_indices.iter().enumerate() {
-            let source = &texts[*index];
-            let translated = &translations[slot];
-            if !translated.trim().is_empty() {
-                let _ = prompt_library::cache_store(&conn, source, to, translated, &provider);
-            }
-        }
-    }
-
-    let mut result = vec![String::new(); texts.len()];
-    for (index, item) in cached.into_iter().enumerate() {
-        if let Some(item) = item {
-            result[index] = item.translated;
-        }
-    }
-    for (slot, index) in missing_indices.iter().enumerate() {
-        result[*index] = translations[slot].clone();
-    }
-    let provider = if missing_indices.len() < texts.len() {
-        format!("cache+{provider}")
-    } else {
-        provider
-    };
-    Ok(TranslateResult {
-        translations: result,
-        provider,
-    })
+    .map_err(|error| AppError::new("TRANSLATE_FAILED", format!("翻译任务失败：{error}")))?
 }

@@ -1405,12 +1405,12 @@ mod query_tests {
             ).unwrap();
         }
         let mut filter: AssetFilter = serde_json::from_value(serde_json::json!({
-            "regexSearch": {"pattern": "^[A-D]$", "target": "name"},
+            "regexSearch": {"pattern": "^[A-D](?=$)", "target": "name"},
             "expression": {"kind": "group", "mode": "all", "negated": false, "children": [
                 {"kind": "group", "mode": "any", "negated": false, "children": [
                     {"kind": "rule", "field": "width", "operator": "gte", "value": "200", "negated": false},
                     {"kind": "rule", "field": "favorite", "operator": "is", "value": "yes", "negated": false},
-                    {"kind": "rule", "field": "name", "operator": "regex", "value": "^D$", "negated": false}
+                    {"kind": "rule", "field": "name", "operator": "regex", "value": "(?<=^)D$", "negated": false}
                 ]},
                 {"kind": "group", "mode": "any", "negated": true, "children": [
                     {"kind": "rule", "field": "split", "operator": "is", "value": "train", "negated": false},
@@ -1484,7 +1484,7 @@ mod query_tests {
         assert_eq!(state().order, ["artist: 青山", "id: 0042"]);
 
         let mut replace = request;
-        replace.op = BatchOp::RegexReplaceTags { pattern: "^id: ([0-9]+)$".into(), replacement: "image {{1}}".into() };
+        replace.op = BatchOp::RegexReplaceTags { pattern: r"^id: (?P<id>[0-9]+)(?=$)".into(), replacement: "image {{id}}".into() };
         let (preview, pending) = batch_preview(&project, &replace, "replace").unwrap();
         assert_eq!(preview.diffs[0].tag_changes.as_ref().unwrap().added, ["image 0042"]);
         crate::project::captions::tag_state_set(&project, "asset-0", &tag_state(&["id: 0042", "artist: 青山"])).unwrap();

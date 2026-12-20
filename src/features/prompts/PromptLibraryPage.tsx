@@ -243,12 +243,7 @@ export function PromptLibraryPage({ active }: { active: boolean }) {
     <div className="page">
       <div className="prompt-page">
         <div className="prompt-head">
-          <div>
-            <h1 className="page-title">提示词库</h1>
-            <div className="page-subtitle">
-              {project.name} · 手动补全、分类分组与中英翻译共用此词库
-            </div>
-          </div>
+          <h1 className="page-title">提示词库</h1>
           <div className="spacer" />
           <button type="button" className="btn primary" onClick={openNew}>
             <Icon name="plus" />
@@ -296,7 +291,8 @@ export function PromptLibraryPage({ active }: { active: boolean }) {
             className="btn ghost sm"
             onClick={() => void load()}
             disabled={loading}
-            title="从项目数据库重新读取"
+            aria-label="刷新提示词库"
+            title="刷新提示词库"
           >
             {loading ? <Spinner /> : <Icon name="refresh" className="sm" />}
             刷新

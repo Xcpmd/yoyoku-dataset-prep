@@ -15,7 +15,7 @@ const DUPLICATE_DISTANCE_DEFAULT: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Thresholds {
+struct Thresholds {
     pub low_resolution_ratio: f64,
     pub extreme_aspect: f64,
     pub crop_ratio: f64,
@@ -45,23 +45,23 @@ impl Default for Thresholds {
     }
 }
 
-pub fn thresholds(conn: &rusqlite::Connection) -> Thresholds {
-    let settings = crate::project::project_settings(conn);
-    settings
-        .get("thresholds")
-        .and_then(|value| serde_json::from_value::<Thresholds>(value.clone()).ok())
-        .unwrap_or_default()
-}
-
 pub fn config_hash(conn: &rusqlite::Connection) -> String {
-    let th = thresholds(conn);
     let base = crate::project::model_base_resolution(conn);
     let text = serde_json::json!({
         "ruleVersion": RULE_VERSION,
         "base": base,
-        "thresholds": th,
+        "thresholds": Thresholds::default(),
     });
     util::sha256_text(&text.to_string())
+}
+
+pub fn is_stale(conn: &rusqlite::Connection) -> bool {
+    scan_needs_refresh(conn, &config_hash(conn))
+}
+
+fn scan_needs_refresh(conn: &rusqlite::Connection, hash: &str) -> bool {
+    meta_get(conn, "quality_stale").as_deref() != Some("0")
+        || meta_get(conn, "quality_config_hash").as_deref() != Some(hash)
 }
 
 pub fn rule_meta(rule: &str) -> (&'static str, &'static str, &'static str) {
@@ -222,7 +222,7 @@ pub fn run(project: &Project) -> AppResult<QualityRunResult> {
         // 阈值或规则版本变化：重新评估忽略项
         conn.execute("UPDATE issues SET ignored = 0, ignore_reason = NULL", [])?;
     }
-    let th = thresholds(&conn);
+    let th = Thresholds::default();
     let base = crate::project::model_base_resolution(&conn) as f64;
     let (trigger_word, trigger_mode, default_mode): (String, String, String) = conn.query_row(
         "SELECT trigger_word, trigger_mode, default_caption_mode FROM project LIMIT 1",
@@ -767,8 +767,8 @@ fn detect_duplicates(
 
 pub fn summary(conn: &rusqlite::Connection) -> AppResult<QualitySummary> {
     let scanned_at = meta_get(conn, "quality_scanned_at");
-    let stale = meta_get(conn, "quality_stale").as_deref() != Some("0");
     let hash = config_hash(conn);
+    let stale = scan_needs_refresh(conn, &hash);
     let mut rules: Vec<QualityRuleSummary> = Vec::new();
     let mut blocking = 0i64;
     let mut suggestions = 0i64;
@@ -1467,7 +1467,7 @@ pub fn dedupe_scan(project: &Project, threshold: Option<u32>) -> AppResult<Dedup
     // 只在数据库锁内读取候选快照与回收区数量，分组计算在锁外完成。
     let (threshold, assets, recycled) = {
         let conn = project.conn();
-        let threshold = effective_threshold(&conn, threshold);
+        let threshold = effective_threshold(threshold);
         let assets = load_candidates(&conn)?;
         let recycled = recycled_count(&conn)?;
         (threshold, assets, recycled)
@@ -1551,11 +1551,8 @@ pub fn dedupe_scan(project: &Project, threshold: Option<u32>) -> AppResult<Dedup
     })
 }
 
-/// 当前去重阈值：显式传入优先，否则读取项目设置并限制在 pHash 可分带范围内。
-pub fn effective_threshold(conn: &rusqlite::Connection, threshold: Option<u32>) -> u32 {
-    threshold
-        .unwrap_or_else(|| thresholds(conn).duplicate_distance)
-        .clamp(1, 16)
+pub fn effective_threshold(threshold: Option<u32>) -> u32 {
+    threshold.unwrap_or(DUPLICATE_DISTANCE_DEFAULT).clamp(1, 16)
 }
 
 fn load_candidates(conn: &rusqlite::Connection) -> AppResult<Vec<AssetRow>> {
@@ -1759,7 +1756,7 @@ pub fn dedupe_summary(project: &Project, threshold: Option<u32>) -> AppResult<De
     // 摘要只需要轻量候选列，锁内读取后立即释放。
     let (threshold, rows, recycled) = {
         let conn = project.conn();
-        let threshold = effective_threshold(&conn, threshold);
+        let threshold = effective_threshold(threshold);
         let rows = load_candidate_rows(&conn)?;
         let recycled = recycled_count(&conn)?;
         (threshold, rows, recycled)

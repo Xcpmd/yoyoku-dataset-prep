@@ -40,12 +40,15 @@ import type {
   PromptLibraryEntry,
   PromptUpsertRequest,
   TranslateResult,
+  TranslationSettings,
   ProjectInfo,
   ProjectUpdate,
   QualityIssues,
   QualityOverview,
   QualitySummary,
   RecentProject,
+  RegexTestRequest,
+  RegexTestResult,
   ScanPreview,
   ScanRequest,
   StorageStats,
@@ -145,6 +148,11 @@ export const api = {
   pinRecent: (id: string) => call<void>("recent_pin", { id }),
 
   pickFolder: (title?: string) => call<string | null>("dialog_pick_folder", { title }),
+  pickPython: () => call<string | null>("dialog_pick_python"),
+  discoverPython: () => call<string[]>("python_discover"),
+  selectPython: (path: string | null) => call<void>("python_select", { path }),
+  installPython: (python: string, confirmed: boolean, locale: string) =>
+    call<string>("python_install", { python, confirmed, locale }),
   pickImages: (title?: string) => call<string[]>("dialog_pick_images", { title }),
   pickZip: (title?: string) => call<string | null>("dialog_pick_zip", { title }),
   saveZip: (defaultName?: string) => call<string | null>("dialog_save_zip", { defaultName }),
@@ -210,6 +218,7 @@ export const api = {
   assetIds: (filter: AssetFilter, withinIds?: string[], sort?: AssetSort) =>
     call<string[]>("assets_ids", { filter, withinIds, sort }),
   validateAssetFilter: (filter: AssetFilter) => call<void>("assets_filter_validate", { filter }),
+  testRegex: (req: RegexTestRequest) => call<RegexTestResult[]>("regex_test", { req }),
   getAsset: (id: string, projectId?: string) => call<AssetDetail>("asset_get", { id, projectId }),
   assetColorInfo: (id: string, projectId: string) => call<ImageColorInfo>("asset_color_info", { id, projectId }),
   assetSummaries: (ids: string[]) => call<AssetSummary[]>("assets_summaries", { ids }),
@@ -359,6 +368,10 @@ export const api = {
 
   translateTexts: (texts: string[], to: "zh" | "en") =>
     call<TranslateResult>("translate_texts", { req: { texts, to } }),
+  translationSettings: () => call<TranslationSettings>("translation_settings_get"),
+  saveTranslationSettings: (settings: Omit<TranslationSettings, "hasKey">, key?: string) =>
+    call<TranslationSettings>("translation_settings_save", { settings, key }),
+  testIndexTranslation: () => call<string[]>("translation_index_test"),
 
   promptLibraryList: () => call<PromptLibraryEntry[]>("prompt_library_list"),
   promptLibraryImport: (entries: PromptLibraryEntry[]) =>
@@ -382,6 +395,8 @@ export const api = {
   modelCatalog: () => call<ModelCatalogEntry[]>("models_catalog"),
   downloadModel: (modelId: string) => call<ModelDownloadResult>("model_download", { modelId }),
   openModelsDir: () => call<void>("models_open_dir"),
+  changeModelsDir: (path: string | null, migrate: boolean) =>
+    call<string[]>("models_change_dir", { path, migrate }),
   storageStats: () => call<StorageStats>("storage_stats"),
   clearCache: () => call<StorageStats>("cache_clear"),
 };

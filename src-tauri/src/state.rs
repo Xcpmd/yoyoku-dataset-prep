@@ -71,8 +71,9 @@ impl Default for JobControl {
 
 pub struct AppState {
     pub data_dir: PathBuf,
-    /// 应用安装根目录，仍用于读入旧版本下载的模型。
     pub install_root: PathBuf,
+    pub bundled_python: PathBuf,
+    python_override: Option<String>,
     pub settings: RwLock<AppSettings>,
     pub recent: RwLock<RecentStore>,
     pub project: RwLock<Option<Arc<Project>>>,
@@ -108,9 +109,11 @@ impl AppState {
         let settings = load_settings(&data_dir);
         let recent = load_recent(&data_dir);
         let worker_script = resolve_worker_script(resource_dir.as_deref())?;
+        #[cfg(windows)]
+        let worker_script = dunce::simplified(&worker_script).to_path_buf();
         let configured_python = python_override.as_deref().or(settings.python_path.as_deref());
-        let bundled_python = worker_script.parent().map(|dir| dir.join("runtime/python/python.exe"));
-        let python = resolve_python_with_fallback(configured_python, bundled_python.as_deref());
+        let bundled_python = worker_script.with_file_name("runtime").join("python").join("python.exe");
+        let python = resolve_python_with_fallback(configured_python, &bundled_python);
         let worker_log = data_dir.join("logs").join("worker.log");
         let image_slots = settings.image_slots.clamp(1, 8) as usize;
         let worker = WorkerPool::new(
@@ -122,6 +125,8 @@ impl AppState {
         Ok(Self {
             data_dir,
             install_root,
+            bundled_python,
+            python_override,
             settings: RwLock::new(settings),
             recent: RwLock::new(recent),
             project: RwLock::new(None),
@@ -193,9 +198,21 @@ impl AppState {
         self.settings.read().clone()
     }
 
-    pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
-        *self.settings.write() = settings.clone();
-        save_settings_file(&self.data_dir, settings)
+    pub fn update_settings(&self, update: impl FnOnce(&mut AppSettings)) -> AppResult<()> {
+        let mut current = self.settings.write();
+        let mut next = current.clone();
+        update(&mut next);
+        save_settings_file(&self.data_dir, &next)?;
+        *current = next;
+        Ok(())
+    }
+
+    pub fn selected_python(&self) -> String {
+        let settings = self.settings.read();
+        resolve_python_with_fallback(
+            self.python_override.as_deref().or(settings.python_path.as_deref()),
+            &self.bundled_python,
+        )
     }
 
     pub fn mark_recent_missing(&self) -> AppResult<()> {
@@ -306,10 +323,7 @@ fn existing_python(script_root: &Path) -> Option<String> {
         return None;
     }
     let candidates = [
-        script_root.join("runtime").join("python").join("python.exe"),
-        script_root.join("python").join("python.exe"),
         script_root.join("wd14Tagger").join("python31010").join("python.exe"),
-        PathBuf::from("C:\\Python313\\python.exe"),
     ];
     for candidate in candidates {
         if candidate.exists() {
@@ -326,18 +340,15 @@ fn workspace_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// 图像工作进程、WD14 与 Florence 共用的解释器解析顺序：
-/// 设置中的 Python → `YOYOKU_PYTHON` → 开发机候选 → PATH 中的 `python`。
-pub fn resolve_python(preferred: Option<&str>) -> String {
-    resolve_python_with_fallback(preferred, None)
-}
-
-fn resolve_python_with_fallback(preferred: Option<&str>, bundled: Option<&Path>) -> String {
+fn resolve_python_with_fallback(preferred: Option<&str>, bundled: &Path) -> String {
     if let Some(path) = preferred {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
+    }
+    if bundled.is_file() || !cfg!(debug_assertions) {
+        return bundled.to_string_lossy().into_owned();
     }
     if let Ok(env_path) = std::env::var("YOYOKU_PYTHON") {
         if !env_path.trim().is_empty() {
@@ -346,9 +357,6 @@ fn resolve_python_with_fallback(preferred: Option<&str>, bundled: Option<&Path>)
     }
     if let Some(found) = existing_python(&workspace_root()) {
         return found;
-    }
-    if let Some(path) = bundled.filter(|path| path.is_file()) {
-        return path.to_string_lossy().into_owned();
     }
     "python".to_string()
 }

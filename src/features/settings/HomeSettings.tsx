@@ -1,76 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, normalizeError } from "../../lib/api";
-import type { ModelInfo } from "../../lib/types";
 import { useRoot } from "../../app/AppProvider";
 import { S } from "../../lib/strings";
-import { classNames, formatBytes } from "../../lib/utils";
+import { classNames } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
-import { Badge, Field, Modal, Notice, Segmented, Spinner, Toggle } from "../../components/ui";
+import { Modal, Segmented, Toggle } from "../../components/ui";
 import { VisionSettings } from "./VisionSettings";
-import { ModelDownloadDialog } from "./ModelDownloadDialog";
+import { LocalModelSettings } from "./LocalModelSettings";
+import { TranslationSettings } from "./TranslationSettings";
 
 export function HomeSettings({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { settings, updateSettings, appInfo, notify, pingWorker, modelRevision } = useRoot();
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [pythonPath, setPythonPath] = useState(settings.pythonPath || "");
-  const [translateAppId, setTranslateAppId] = useState(settings.baiduTranslateAppId || "");
-  const [translateKey, setTranslateKey] = useState(settings.baiduTranslateKey || "");
-  const [downloadOpen, setDownloadOpen] = useState(false);
-  const [testing, setTesting] = useState(false);
-
-  const loadModels = useCallback(async () => {
-    setModelsLoading(true);
-    setModelError(null);
-    try {
-      const list = await api.models();
-      setModels(list.filter((item) => item.kind !== "vlm"));
-    } catch (error) {
-      setModelError(normalizeError(error).message);
-    } finally {
-      setModelsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    setPythonPath(settings.pythonPath || "");
-    setTranslateAppId(settings.baiduTranslateAppId || "");
-    setTranslateKey(settings.baiduTranslateKey || "");
-    void loadModels();
-  }, [open, settings.pythonPath, settings.baiduTranslateAppId, settings.baiduTranslateKey, loadModels]);
-
-  useEffect(() => {
-    if (open && modelRevision > 0) void loadModels();
-  }, [open, modelRevision, loadModels]);
-
-  const saveRuntime = async () => {
-    await updateSettings({
-      pythonPath: pythonPath.trim() || null,
-    });
-    notify({ message: S.settings.restartRequired });
-    await loadModels();
-  };
-
-  const saveTranslateSettings = async () => {
-    await updateSettings({
-      baiduTranslateAppId: translateAppId.trim() || null,
-      baiduTranslateKey: translateKey.trim() || null,
-    });
-    notify({ message: "提示词翻译设置已保存" });
-  };
-
-  const testWorker = async () => {
-    setTesting(true);
-    const ok = await pingWorker();
-    setTesting(false);
-    notify({
-      tone: ok ? "success" : "danger",
-      title: ok ? S.settings.workerOk : S.settings.workerFail,
-      message: ok ? appInfo?.workerPython || "运行时正常" : appInfo?.workerError || "运行时不可用",
-    });
-  };
+  const { settings, updateSettings, appInfo } = useRoot();
 
   return (
     <>
@@ -80,7 +18,10 @@ export function HomeSettings({ open, onClose }: { open: boolean; onClose: () => 
         title="应用设置"
         width="wide"
       >
-        <div className="stack" style={{ gap: 16 }}>
+        <div className="settings-stack">
+          <LocalModelSettings active={open} />
+          <VisionSettings active={open} />
+          <TranslationSettings active={open} />
           <section className="settings-card">
             <h3><Icon name="sun" />{S.settings.appearance}</h3>
             <div className="theme-cards">
@@ -132,6 +73,7 @@ export function HomeSettings({ open, onClose }: { open: boolean; onClose: () => 
                     checked={Boolean(value)}
                     onChange={(next) => void updateSettings({ [String(key)]: next })}
                     label=""
+                    ariaLabel={String(label)}
                   />
                 </div>
               </div>
@@ -139,130 +81,20 @@ export function HomeSettings({ open, onClose }: { open: boolean; onClose: () => 
           </section>
 
           <section className="settings-card">
-            <h3><Icon name="sparkles" />提示词翻译</h3>
-            <p className="hint">
-              百度翻译未配置或请求失败时，文本会发送至 MyMemory。
-            </p>
-            <div className="grid-2">
-              <Field label="百度翻译 AppID">
-                <input
-                  className="input mono"
-                  value={translateAppId}
-                  onChange={(event) => setTranslateAppId(event.target.value)}
-                  placeholder="可选"
-                />
-              </Field>
-              <Field label="百度翻译密钥">
-                <input
-                  className="input mono"
-                  type="password"
-                  value={translateKey}
-                  onChange={(event) => setTranslateKey(event.target.value)}
-                  placeholder="可选"
-                />
-              </Field>
-            </div>
-            <div className="row" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="btn subtle sm" onClick={() => void saveTranslateSettings()}>
-                <Icon name="save" className="sm" />
-                保存翻译设置
-              </button>
-            </div>
-          </section>
-
-          <VisionSettings active={open} />
-          <section className="settings-card">
-            <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-              <h3><Icon name="sparkles" />{S.settings.localModels}</h3>
-              <div className="row" style={{ gap: 8 }}>
-                <button type="button" className="btn secondary sm" onClick={() => setDownloadOpen(true)}>
-                  <Icon name="download" className="sm" />
-                  下载模型
-                </button>
-                <button type="button" className="btn ghost sm" onClick={() => void loadModels()} disabled={modelsLoading}>
-                  {modelsLoading ? <Spinner /> : <Icon name="refresh" className="sm" />}
-                  {S.common.refresh}
-                </button>
-              </div>
-            </div>
-            {modelError ? <Notice tone="danger">{modelError}</Notice> : null}
-            {models.length === 0 && !modelsLoading ? (
-              <Notice tone="warning">尚未安装本地模型。</Notice>
-            ) : (
-              <div className="stack" style={{ gap: 6 }}>
-                {models.map((item) => (
-                  <div className="row" key={item.id} style={{ justifyContent: "space-between", gap: 12 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600 }}>{item.name}</div>
-                      <div className="hint">
-                        {item.kind === "wd14-tagger" ? "短语标签" : "自然语言描述"} · {item.version} ·{" "}
-                        {item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : "未安装"}
-                      </div>
-                    </div>
-                    <Badge tone={item.status === "available" ? "success" : "warning"}>
-                      {item.status === "available" ? "可用" : "未安装"}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="grid-2">
-              <Field label={S.settings.modelsDir}>
-                <div className="input-row">
-                  <input
-                    className="input mono"
-                    style={{ fontSize: 11 }}
-                    value={appInfo?.modelsDir || "—"}
-                    readOnly
-                    aria-label="模型存放目录"
-                  />
-                  <button type="button" className="btn subtle" onClick={() => void api.openModelsDir().catch((error) => notify({ tone: "danger", message: normalizeError(error).message }))}>
-                    <Icon name="folder-open" />
-                  </button>
-                </div>
-              </Field>
-              <Field label={S.settings.pythonPath} hint={S.settings.pythonHint}>
-                <div className="input-row">
-                  <input
-                    className="input mono"
-                    style={{ fontSize: 11 }}
-                    value={pythonPath}
-                    onChange={(event) => setPythonPath(event.target.value)}
-                    placeholder="自动检测 python"
-                  />
-                  <button type="button" className="btn subtle" onClick={() => void saveRuntime()}>
-                    <Icon name="save" />
-                  </button>
-                </div>
-              </Field>
-            </div>
-            <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-              <span className="hint">
-                运行时：{appInfo?.workerPython || "—"} · {appInfo?.workerReady ? "可用" : "未就绪"}
-              </span>
-              <button type="button" className="btn subtle sm" onClick={() => void testWorker()} disabled={testing}>
-                {testing ? <Spinner /> : <Icon name="play" className="sm" />}
-                测试运行时
-              </button>
-            </div>
-          </section>
-
-          <section className="settings-card">
             <h3><Icon name="settings" />应用信息</h3>
-            <div className="settings-row">
-              <div className="settings-label">版本</div>
-              <div className="settings-control mono">{appInfo?.version || "—"}</div>
+            <div className="info-row">
+              <span className="k">版本</span>
+              <span className="v mono">{appInfo?.version || "—"}</span>
             </div>
-            <div className="settings-row">
-              <div className="settings-label">应用数据目录</div>
-              <div className="settings-control mono" style={{ overflowWrap: "anywhere", fontSize: 11 }}>
+            <div className="info-row">
+              <span className="k">应用数据目录</span>
+              <span className="v mono">
                 {appInfo?.dataDir || "—"}
-              </div>
+              </span>
             </div>
           </section>
         </div>
       </Modal>
-      <ModelDownloadDialog open={open && downloadOpen} onClose={() => setDownloadOpen(false)} />
     </>
   );
 }

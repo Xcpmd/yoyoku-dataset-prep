@@ -5,8 +5,7 @@ Reads one JSON object from stdout, matching the WD14 adapter:
   {"text": "...", "device": "CPU", "elapsedMs": 123, "model": "...", "runtime": "transformers"}
 Using `--serve` keeps the model loaded and processes one JSON request per stdin
 line, so batch tagging only pays the model-load cost once.
-Run with a Python that has torch / transformers / einops. The embedded WD14
-runtime only contains onnxruntime and intentionally is not used here.
+Run with the selected Python after installing the tagging dependencies.
 """
 from __future__ import annotations
 
@@ -66,7 +65,7 @@ def load_runtime(model_dir, device_arg):
         from PIL import Image
     except Exception as error:  # noqa: BLE001
         print(
-            f"Florence-2 运行时缺少依赖：{error}。请在设置中指定安装 torch、transformers、einops 的 Python 3.10+。",
+            f"Florence-2 运行时缺少依赖：{error}。请在设置中安装打标环境。",
             file=sys.stderr,
             flush=True,
         )

@@ -1,19 +1,19 @@
 use crate::caption::{normalize_key, normalize_tags};
 use crate::error::{AppError, AppResult};
 use crate::model::{BatchOp, BatchTagChanges, ExtractSyntax};
-use crate::project::asset_filter::compile_regex;
-use regex::{Captures, Regex};
+use crate::project::user_regex::{compile_regex, match_error};
+use fancy_regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
 
 const MAX_TAG_BYTES: usize = 1024;
 
-pub enum RegexTags {
+pub(super) enum RegexTags {
     Extract(Regex, Vec<Template>),
     Remove(Regex),
     Replace(Regex, Template),
 }
 
-pub struct Template(Vec<Part>);
+pub(super) struct Template(Vec<Part>);
 
 enum Part {
     Literal(String),
@@ -85,7 +85,10 @@ impl RegexTags {
         let existing: HashSet<_> = tags.iter().map(|tag| normalize_key(tag)).collect();
         let (next, next_order) = match self {
             Self::Extract(regex, templates) => {
-                let captures = regex.captures(filename).ok_or("文件名未匹配")?;
+                let captures = regex
+                    .captures(filename)
+                    .map_err(match_error)?
+                    .ok_or("文件名未匹配")?;
                 let mut additions = Vec::new();
                 let mut seen = existing;
                 let mut has_enabled_match = false;
@@ -122,8 +125,14 @@ impl RegexTags {
                         continue;
                     }
                     let value = match self {
-                        Self::Remove(regex) if regex.is_match(tag) => Some(String::new()),
-                        Self::Replace(regex, template) => replace_matches(regex, template, tag)?,
+                        Self::Remove(regex) => regex
+                            .is_match(tag)
+                            .map_err(match_error)?
+                            .then(String::new),
+                        Self::Replace(regex, template) => {
+                            replace_matches(regex, template, tag, MAX_TAG_BYTES)?
+                                .map(|replacement| replacement.output)
+                        }
                         _ => None,
                     };
                     if let Some(value) = value {
@@ -192,33 +201,40 @@ fn valid_tag(value: &str, allow_empty: bool) -> Result<&str, String> {
     Ok(value)
 }
 
-fn replace_matches(
+pub(super) struct Replacement {
+    pub output: String,
+    pub count: usize,
+}
+
+pub(super) fn replace_matches(
     regex: &Regex,
     template: &Template,
-    tag: &str,
-) -> Result<Option<String>, String> {
+    text: &str,
+    max_bytes: usize,
+) -> Result<Option<Replacement>, String> {
     let mut output = String::new();
     let mut end = 0;
-    let mut matched = false;
-    for captures in regex.captures_iter(tag) {
+    let mut count = 0;
+    for captures in regex.captures_iter(text) {
+        let captures = captures.map_err(match_error)?;
         let whole = captures.get(0).expect("match zero");
-        matched = true;
-        output.push_str(&tag[end..whole.start()]);
-        output.push_str(&template.render(&captures)?);
-        if output.len() > MAX_TAG_BYTES {
-            return Err("替换后的标签过长".into());
-        }
+        count += 1;
+        output.push_str(&text[end..whole.start()]);
+        template.render_into(&captures, &mut output, max_bytes)?;
         end = whole.end();
     }
-    if !matched {
+    if count == 0 {
         return Ok(None);
     }
-    output.push_str(&tag[end..]);
-    Ok(Some(output))
+    output.push_str(&text[end..]);
+    if output.len() > max_bytes {
+        return Err(format!("替换结果超过 {max_bytes} 字节"));
+    }
+    Ok(Some(Replacement { output, count }))
 }
 
 impl Template {
-    fn parse(input: &str, regex: &Regex) -> AppResult<Self> {
+    pub(super) fn parse(input: &str, regex: &Regex) -> AppResult<Self> {
         let mut parts = Vec::new();
         parse_placeholders(
             input,
@@ -238,8 +254,18 @@ impl Template {
         Ok(Self(parts))
     }
 
-    fn render(&self, captures: &Captures<'_>) -> Result<String, String> {
+    fn render(&self, captures: &Captures<'_, str>) -> Result<String, String> {
         let mut output = String::new();
+        self.render_into(captures, &mut output, MAX_TAG_BYTES)?;
+        Ok(output)
+    }
+
+    fn render_into(
+        &self,
+        captures: &Captures<'_, str>,
+        output: &mut String,
+        max_bytes: usize,
+    ) -> Result<(), String> {
         for part in &self.0 {
             match part {
                 Part::Literal(literal) => output.push_str(literal),
@@ -250,11 +276,11 @@ impl Template {
                     output.push_str(value.as_str());
                 }
             }
-            if output.len() > MAX_TAG_BYTES {
-                return Err("生成的标签过长".into());
-            }
         }
-        Ok(output)
+        if output.len() > max_bytes {
+            return Err(format!("替换或提取结果超过 {max_bytes} 字节"));
+        }
+        Ok(())
     }
 }
 

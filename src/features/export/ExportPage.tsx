@@ -406,7 +406,7 @@ export function ExportPage({ active }: { active: boolean }) {
           <div>
             <h1 className="page-title">{S.export.title}</h1>
             <div className="page-subtitle">
-              {project.name} · {project.model === "sd15" ? "SD 1.5" : "SDXL"} · 默认 {base}×{base} 基准
+              基准尺寸 <strong>{base} × {base} px</strong>
             </div>
           </div>
           <div className="actions">

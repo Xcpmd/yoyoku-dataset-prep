@@ -39,17 +39,20 @@ export function Toggle({
   checked,
   onChange,
   label,
+  ariaLabel,
   disabled,
 }: {
   checked: boolean;
   onChange: (value: boolean) => void;
   label: ReactNode;
+  ariaLabel?: string;
   disabled?: boolean;
 }) {
   return (
     <label className={classNames("switch", disabled && "disabled")} style={disabled ? { opacity: 0.5 } : undefined}>
       <input
         type="checkbox"
+        aria-label={ariaLabel}
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
         disabled={disabled}
@@ -62,12 +65,14 @@ export function Toggle({
 
 export function Field({
   label,
+  htmlFor,
   hint,
   error,
   children,
   className,
 }: {
   label?: ReactNode;
+  htmlFor?: string;
   hint?: ReactNode;
   error?: ReactNode;
   children: ReactNode;
@@ -75,7 +80,9 @@ export function Field({
 }) {
   return (
     <div className={classNames("field", className)}>
-      {label ? <span className="label">{label}</span> : null}
+      {label ? (htmlFor
+        ? <label className="label" htmlFor={htmlFor}>{label}</label>
+        : <span className="label">{label}</span>) : null}
       {children}
       {error ? <span className="error-text">{error}</span> : hint ? <span className="hint">{hint}</span> : null}
     </div>
@@ -681,6 +688,7 @@ export function Select({
   title?: string;
 }) {
   const menuId = useId();
+  const valueId = `${menuId}-value`;
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{
     top?: number;
@@ -811,6 +819,7 @@ export function Select({
         disabled={disabled}
         title={title}
         aria-label={ariaLabel}
+        aria-describedby={ariaLabel ? valueId : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -822,7 +831,7 @@ export function Select({
           }
         }}
       >
-        <span className={classNames("select-label", !selected && "placeholder")}>
+        <span id={valueId} className={classNames("select-label", !selected && "placeholder")}>
           {selected ? selected.label : placeholder}
         </span>
         <Icon name="chevron-down" className="sm select-chevron" />

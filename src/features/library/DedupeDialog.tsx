@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createPortal } from "react-dom";
 import { api, normalizeError } from "../../lib/api";
 import type { DedupeMember, DedupeRecycled, DedupeScan } from "../../lib/types";
-import { useProject } from "../../app/ProjectContext";
 import { classNames, displayUrl, formatBytes, formatDate, lowSourceThumbRaw } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
 import { EmptyState, Modal, Spinner } from "../../components/ui";
@@ -13,14 +12,10 @@ interface Props {
   onChanged: () => void;
 }
 
-export function DedupeDialog({ open, onClose, onChanged }: Props) {
-  const { project } = useProject();
-  const defaultThreshold = useMemo(() => {
-    const value = project.settings.thresholds?.duplicateDistance ?? 8;
-    return Math.min(16, Math.max(1, Math.round(value)));
-  }, [project.settings.thresholds?.duplicateDistance]);
+const DEFAULT_DISTANCE = 8;
 
-  const [threshold, setThreshold] = useState(defaultThreshold);
+export function DedupeDialog({ open, onClose, onChanged }: Props) {
+  const [threshold, setThreshold] = useState(DEFAULT_DISTANCE);
   const [scan, setScan] = useState<DedupeScan | null>(null);
   const [kept, setKept] = useState<Set<string>>(new Set());
   const [recycled, setRecycled] = useState<DedupeRecycled[] | null>(null);
@@ -105,7 +100,7 @@ export function DedupeDialog({ open, onClose, onChanged }: Props) {
     setKept(new Set());
     setExpanded(new Set());
     setPreview(null);
-    setThreshold(defaultThreshold);
+    setThreshold(DEFAULT_DISTANCE);
     void loadRecycled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);

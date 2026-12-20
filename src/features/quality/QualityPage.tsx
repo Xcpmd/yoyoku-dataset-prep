@@ -276,9 +276,9 @@ export function QualityPage({ active }: { active: boolean }) {
             </div>
           </div>
           <div className="actions">
-            <button type="button" className="btn subtle" onClick={() => void loadSummary()} disabled={summaryLoading}>
+            <button type="button" className="btn icon" onClick={() => void loadSummary()} disabled={summaryLoading}
+              title={S.common.refresh} aria-label={S.common.refresh}>
               <Icon name="refresh" />
-              {S.common.refresh}
             </button>
             <button type="button" className="btn primary" onClick={() => void rescan()} disabled={rescanning}>
               {rescanning ? <Spinner /> : <Icon name="shield" />}

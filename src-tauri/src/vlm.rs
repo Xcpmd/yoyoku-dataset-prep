@@ -411,21 +411,24 @@ fn crypt(bytes: &[u8], encrypt: bool) -> AppResult<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn protect(key: &str) -> AppResult<Option<String>> {
+pub(crate) fn protect(key: &str) -> AppResult<Option<String>> {
     Ok(Some(STANDARD.encode(crypt(key.as_bytes(), true)?)))
 }
 
 #[cfg(not(windows))]
-fn protect(_key: &str) -> AppResult<Option<String>> { Ok(None) }
+pub(crate) fn protect(_key: &str) -> AppResult<Option<String>> { Ok(None) }
+
+#[cfg(windows)]
+pub(crate) fn unprotect(key: &str) -> AppResult<String> {
+    let bytes = STANDARD.decode(key).map_err(|_| invalid("已保存的 API 密钥无法读取"))?;
+    String::from_utf8(crypt(&bytes, false)?).map_err(|_| invalid("已保存的 API 密钥无法读取"))
+}
 
 fn secret(state: &AppState, entry: &StoredConnection) -> AppResult<Option<String>> {
     #[cfg(windows)]
     {
         let _ = state;
-        entry.protected_key.as_deref().map(|key| {
-            let bytes = STANDARD.decode(key).map_err(|_| invalid("已保存的 API 密钥无法读取"))?;
-            String::from_utf8(crypt(&bytes, false)?).map_err(|_| invalid("已保存的 API 密钥无法读取"))
-        }).transpose()
+        entry.protected_key.as_deref().map(unprotect).transpose()
     }
     #[cfg(not(windows))]
     {

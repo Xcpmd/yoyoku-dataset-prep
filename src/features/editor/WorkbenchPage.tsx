@@ -1879,7 +1879,7 @@ export function WorkbenchPage({
         >
           {workspace === "crop" ? (
             <div className="crop-batch-bar">
-              <span className="crop-batch-count"><strong>{linkedTargets.length}</strong> 张</span>
+              <span className="crop-batch-count">同组 <strong>{linkedTargets.length}</strong> 张</span>
               <button type="button" className="btn subtle sm batch-pick" onClick={() => setMobileRailOpen(true)}>
                 <Icon name="image" className="sm" />
                 {railSelection.length > 0 ? `已选 ${railSelection.length} 张` : "选图片"}
@@ -1889,18 +1889,12 @@ export function WorkbenchPage({
                 className={classNames("btn sm", linked ? "secondary" : "subtle")}
                 onClick={() => setLinked((value) => !value)}
                 disabled={linkedTargets.length < 2}
+                aria-pressed={linked}
                 title={linkedTargets.length < 2 ? "至少勾选两张图片后启用" : "应用裁剪时同步到所有选中图片"}
               >
                 <Icon name="link" className="sm" />
                 {linked ? "联动已开启" : "联动调整"}
               </button>
-              <span className="hint">
-                {linkedTargets.length < 2
-                  ? "先选同组至少 2 张"
-                  : linked
-                    ? `联动同组 ${linkedTargets.length} 张`
-                    : `将应用到 ${linkedTargets.length} 张`}
-              </span>
               <div className="spacer" />
               {batchProgress ? <span className="tiny mono">{batchProgress.done}/{batchProgress.total}</span> : null}
             </div>
@@ -1933,15 +1927,15 @@ export function WorkbenchPage({
                 {tagBatchRunning ? <Spinner /> : <Icon name="sparkles" className="sm" />}
                 批量打标
               </button>
-              <span className="hint tag-batch-hint">
-                {tagBatchPhase
-                  ? `正在加载 ${tagModelIds.length} 个打标模型…`
-                  : aiTagActiveId
-                    ? `正在打标 ${filmSummaries[aiTagActiveId]?.name || "当前图片"}`
-                    : aiTagging
-                      ? "正在为当前图片补充短语"
-                      : `选中 ${tagSelection.length} 张 · 单图 AI 在标注列`}
-              </span>
+              {tagBatchPhase || aiTagActiveId || aiTagging ? (
+                <span className="hint tag-batch-hint" role="status">
+                  {tagBatchPhase
+                    ? `正在加载 ${tagModelIds.length} 个打标模型…`
+                    : aiTagActiveId
+                      ? `正在打标 ${filmSummaries[aiTagActiveId]?.name || "当前图片"}`
+                      : "正在为当前图片补充短语"}
+                </span>
+              ) : null}
               <div className="spacer" />
               {aiTagProgress ? (
                 <span className="tag-ai-progress">
@@ -2094,11 +2088,9 @@ export function WorkbenchPage({
         <div className="spacer" />
         {workspace === "crop" ? (
           <>
-            <span className="hint wb-review-hint">
-              {linked && linkedTargets.length > 1
-                ? `联动已选中 ${linkedTargets.length} 张，应用时同步裁剪`
-                : "单张裁剪；勾选素材列表后可使用联动"}
-            </span>
+            {linked && linkedTargets.length > 1 ? (
+              <span className="hint wb-review-hint">将同步裁剪 {linkedTargets.length} 张</span>
+            ) : null}
             <button
               type="button"
               className="btn subtle"

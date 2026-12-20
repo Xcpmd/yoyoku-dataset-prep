@@ -1,67 +1,116 @@
+import { useEffect, useRef, useState } from "react";
 import { useProject } from "../../app/ProjectContext";
-import { Icon } from "../../components/Icon";
 import { IconButton } from "../../components/ui";
 import { S } from "../../lib/strings";
 import { copyText } from "../../lib/utils";
+import { RegexTester } from "./RegexTester";
+import { regexSyntax, type RegexSample } from "./regexSyntax";
+import { SettingsDisclosure } from "./SettingsDisclosure";
 
 const filenameTemplate = "[{{artist: str}}] {{id: int}}.png";
-const filenameRegex = "^\\[(?P<artist>[^\\]]+)\\] (?P<id>[0-9]+)\\.png$";
 const tagTemplate = "artist: {{artist}}\nid: {{id}}";
+const filenameSample: RegexSample = {
+  pattern: String.raw`^\[(?P<artist>[^\]]+)\] (?P<id>[0-9]+)\.png$`,
+  target: "[青山] 0042.png",
+  expected: "artist = 青山；id = 0042",
+};
+const replacementSample: RegexSample = {
+  pattern: String.raw`^artist:\s*(?P<name>.+)$`,
+  target: "artist: 青山",
+  expected: "by 青山",
+  replacement: "by {{name}}",
+};
 
 export function RegexGuide() {
   const { notify } = useProject();
+  const tester = useRef<HTMLDivElement>(null);
+  const [loaded, setLoaded] = useState<{ id: number; example: RegexSample }>();
+
+  useEffect(() => {
+    if (!loaded) return;
+    tester.current?.scrollIntoView({ block: "start" });
+    tester.current?.querySelector<HTMLTextAreaElement>("[data-regex-pattern]")?.focus({ preventScroll: true });
+  }, [loaded]);
+
   const copy = async (value: string) => {
     const ok = await copyText(value);
     notify({ tone: ok ? "success" : "danger", message: ok ? "已复制示例" : S.errors.clipboard });
   };
-  const example = (label: string, value: string) => (
+
+  const example = (sample: RegexSample, label: string) => (
     <div className="regex-guide-example">
-      <div>
-        <span>{label}</span>
+      <dl>
+        <div><dt>表达式</dt><dd><code>{sample.pattern}</code></dd></div>
+        <div><dt>输入</dt><dd><code>{JSON.stringify(sample.target)}</code></dd></div>
+        {sample.replacement !== undefined ? <div><dt>替换为</dt><dd><code>{sample.replacement}</code></dd></div> : null}
+        <div><dt>结果</dt><dd>{sample.expected}</dd></div>
+      </dl>
+      <div className="regex-example-actions">
+        <IconButton icon="copy" size="sm" label={`复制${label}表达式`} onClick={() => void copy(sample.pattern)} />
+        <IconButton
+          icon="arrow-up"
+          size="sm"
+          label={`载入${label}样例到试验器`}
+          onClick={() => setLoaded((prev) => ({ id: (prev?.id ?? 0) + 1, example: sample }))}
+        />
+      </div>
+    </div>
+  );
+
+  const templateExample = (label: string, value: string) => (
+    <div className="regex-guide-example">
+      <div className="regex-template-example">
+        <span className="label">{label}</span>
         <code>{value}</code>
       </div>
-      <IconButton icon="copy" size="sm" label={"复制" + label} onClick={() => void copy(value)} />
+      <IconButton icon="copy" size="sm" label={`复制${label}`} onClick={() => void copy(value)} />
     </div>
   );
 
   return (
-    <details className="settings-card full regex-guide">
-      <summary>
-        <Icon name="file" />
-        <h3>正则使用指南</h3>
-        <Icon name="chevron-down" className="sm" />
-      </summary>
-      <div className="regex-guide-body">
-        <section>
-          <h4>搜索图片</h4>
-          <p>在图库、裁剪或打标页点击 <code>.*</code>，选定搜索字段。停止输入约 300 毫秒后自动搜索。用 <code>Aa</code> 开关控制大小写匹配。</p>
-          {example("文件名以 .png 结尾", "\\.png$")}
-          {example("文件名以 photo 或 image 开头", "^(photo|image)")}
-        </section>
-        <section>
-          <h4>组合筛选</h4>
-          <p>在筛选中添加条件，选中文本字段后将比较方式设为「匹配正则」。组合条件默认忽略大小写，可用 <code>(?-i:…)</code> 指定区分大小写的片段。</p>
-          {example("匹配 PNG 或 WebP 扩展名", "^(png|webp)$")}
-          <p><code>^</code> 匹配开头，<code>$</code> 匹配结尾，<code>\.</code> 匹配点号，<code>|</code> 表示任选其一。直接填入表达式即可。此语法不支持前瞻、后顾和反向引用。</p>
-        </section>
-        <section>
-          <h4>从文件名添加标签</h4>
-          <p>在图库选中图片，打开「批量编辑 → 从文件名添加标签」。以 <code>[青山] 0042.png</code> 为例，<code>str</code> 提取文本，<code>int</code> 提取数字并保留前导零。</p>
-          {example("文件名模板", filenameTemplate)}
-          <p>也可以切换到「原生正则」，用 <code>(?P&lt;名称&gt;…)</code> 命名捕获组。原生正则默认区分大小写，可在开头加 <code>(?i)</code>。</p>
-          {example("文件名正则", filenameRegex)}
-          <p>标签模板每行一个标签。<code>{"{{artist}}"}</code> 按名称引用，<code>{"{{1}}"}</code> 引用第一个捕获组。</p>
-          {example("标签模板", tagTemplate)}
-          <p>预览结果为 <code>artist: 青山</code> 和 <code>id: 0042</code>。未匹配的图片会跳过，可在预览中查看原因。</p>
-        </section>
-        <section>
-          <h4>替换或删除现有标签</h4>
-          <p>「正则替换标签」逐个标签替换匹配的片段。「正则删除标签」移除匹配的整个标签。默认区分大小写，可用 <code>(?i)</code> 忽略大小写。</p>
-          {example("匹配以 artist: 开头的标签", "^artist:\\s*(.+)$")}
-          {example("替换为", "by {{1}}")}
-          <p>先点「预览变更」核对增删与跳过的图片，再点「应用」。应用后可用 <kbd>Ctrl+Z</kbd> 撤销。</p>
-        </section>
+    <SettingsDisclosure title="正则使用指南" icon="file" className="regex-guide">
+      <div ref={tester} className="regex-tester-anchor">
+        <RegexTester key={loaded?.id ?? 0} sample={loaded?.example} />
       </div>
-    </details>
+      <div className="regex-reference">
+        <h4>语法参考</h4>
+        <p>直接输入表达式，不加 Python 的 <code>r&quot;…&quot;</code>，也不加成对的斜杠。语法向 Python <code>re</code> 靠拢，但不完全等同：例如 <code>(?a)</code> 不可用，<code>$</code> 的末尾换行行为也不同。</p>
+        {regexSyntax.map(({ title, entries }) => (
+          <SettingsDisclosure key={title} title={title} className="regex-syntax-group">
+            <ul className="regex-syntax-list">
+              {entries.map(({ syntax, title, description, sample }) => (
+                <li key={syntax}>
+                  <h5><code>{syntax}</code><span>{title}</span></h5>
+                  <p>{description}</p>
+                  {example(sample, `「${title}」`)}
+                </li>
+              ))}
+            </ul>
+          </SettingsDisclosure>
+        ))}
+        <SettingsDisclosure title="在项目中使用">
+          <div className="regex-workflows">
+            <section>
+              <h5>搜索与组合筛选</h5>
+              <p>搜索栏的 <code>.*</code> 启用正则，<code>Aa</code> 控制大小写。组合筛选的「匹配正则」默认忽略大小写；标签按单个标签匹配。</p>
+            </section>
+            <section>
+              <h5>从文件名提取标签</h5>
+              <p>批量编辑的「从文件名添加标签」支持文件名模板和原生正则。模板里 <code>str</code> 提取文本，<code>int</code> 提取数字并保留前导零；原生正则默认区分大小写。</p>
+              {templateExample("文件名模板", filenameTemplate)}
+              {example(filenameSample, "文件名捕获")}
+              <p>标签模板每行生成一个标签。<code>{"{{artist}}"}</code> 引用命名组，<code>{"{{1}}"}</code> 引用第一个捕获组，<code>{"{{0}}"}</code> 引用整个匹配。未命中会跳过。</p>
+              {templateExample("标签模板", tagTemplate)}
+            </section>
+            <section>
+              <h5>替换或删除标签</h5>
+              <p>「正则替换标签」在每个标签内替换所有非重叠匹配。「正则删除标签」删除匹配的整个标签。两者默认区分大小写。试验器的空替换只删除命中的片段，不等于删除整条标签。</p>
+              <p>替换文字沿用应用的 <code>{"{{名称}}"}</code>、<code>{"{{1}}"}</code> 模板，不使用 Python 的 <code>{String.raw`\g<名称>`}</code>。引用未参与匹配的捕获组会报错。正式应用前可核对批量预览，试验器不会修改项目。</p>
+              {example(replacementSample, "替换标签")}
+            </section>
+          </div>
+        </SettingsDisclosure>
+      </div>
+    </SettingsDisclosure>
   );
 }

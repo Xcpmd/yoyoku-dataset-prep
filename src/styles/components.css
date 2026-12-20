@@ -253,6 +253,16 @@
   flex: 1;
 }
 
+.local-path-display {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  line-height: 1.4;
+  scrollbar-width: thin;
+}
+
 .number {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -860,6 +870,48 @@ button.chip {
 
 .select.select-trigger .select-label.placeholder {
   color: var(--faint);
+}
+
+.local-model-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  gap: 12px;
+}
+
+.local-model-controls .local-path-field {
+  grid-column: 1 / -1;
+}
+
+.local-model-controls .input-row > .input,
+.local-model-controls .local-python-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.select.select-trigger.local-python-select .select-label {
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+
+.local-model-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.local-model-path {
+  overflow-wrap: anywhere;
+}
+
+.local-model-table .local-model-path {
+  min-width: 130px;
+  font-size: 11px;
+}
+
+.local-model-header h3 {
+  margin: 0;
 }
 
 .select.select-trigger .select-chevron {

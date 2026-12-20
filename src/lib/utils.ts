@@ -211,8 +211,8 @@ export function filterActiveCount(filter: AssetFilter): number {
   if (filter.favoriteOnly) count += 1;
   if (filter.hasDraft) count += 1;
   if (filter.recycledOnly) count += 1;
-  if (filter.minShortEdge) count += 1;
-  if (filter.maxShortEdge) count += 1;
+  if (filter.minShortEdge != null) count += 1;
+  if (filter.maxShortEdge != null) count += 1;
   if (filter.expression) count += filterRuleCount(filter.expression);
   return count;
 }

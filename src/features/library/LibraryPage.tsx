@@ -218,7 +218,7 @@ export function LibraryPage({ active }: { active: boolean }) {
     const seq = ++dedupeSeq.current;
     const timer = window.setTimeout(() => {
       api
-        .dedupeSummary(project.settings.thresholds?.duplicateDistance ?? 8)
+        .dedupeSummary()
         .then((summary) => {
           if (seq !== dedupeSeq.current) return;
           setDuplicateCount(summary.duplicates);
@@ -237,7 +237,7 @@ export function LibraryPage({ active }: { active: boolean }) {
     }, 500);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, project.id, project.counts.total, project.counts.excluded, project.settings.thresholds?.duplicateDistance]);
+  }, [active, project.id, project.counts.total, project.counts.excluded]);
 
   useEffect(() => {
     metricsRequested.current = false;
@@ -1149,14 +1149,13 @@ export function LibraryPage({ active }: { active: boolean }) {
             <div className="head-count">
               {hasFilter ? (
                 <>
-                  <span>找到</span>
                   <strong>{formatNumber(total)}</strong>
-                  <span>张 · 共 {formatNumber(project.counts.valid)} 张</span>
+                  <span>/ {formatNumber(project.counts.valid)} 张</span>
                 </>
               ) : (
                 <>
                   <strong>{formatNumber(project.counts.valid)}</strong>
-                  <span>张图片</span>
+                  <span>张</span>
                 </>
               )}
             </div>

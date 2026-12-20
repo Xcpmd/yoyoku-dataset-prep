@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api, normalizeError } from "../../lib/api";
-import type { ModelInfo, StorageStats } from "../../lib/types";
+import type { StorageStats } from "../../lib/types";
 import { useProject } from "../../app/ProjectContext";
-import { useRoot } from "../../app/AppProvider";
 import { S } from "../../lib/strings";
 import {
   classNames,
@@ -13,7 +12,6 @@ import {
 } from "../../lib/utils";
 import { Icon } from "../../components/Icon";
 import {
-  Badge,
   ConfirmDialog,
   Field,
   Notice,
@@ -24,33 +22,9 @@ import {
 } from "../../components/ui";
 import { RegexGuide } from "./RegexGuide";
 import { VisionSettings } from "./VisionSettings";
-import { ModelDownloadDialog } from "./ModelDownloadDialog";
-
-interface Thresholds {
-  lowResolutionRatio: number;
-  extremeAspect: number;
-  cropRatio: number;
-  padRatio: number;
-  duplicateDistance: number;
-  duplicateWeight: number;
-  exposureRatio: number;
-  blurEnabled: boolean;
-  blurThreshold: number;
-  maxCaptionChars: number;
-}
-
-const DEFAULT_THRESHOLDS: Thresholds = {
-  lowResolutionRatio: 0.5,
-  extremeAspect: 3,
-  cropRatio: 0.3,
-  padRatio: 0.25,
-  duplicateDistance: 8,
-  duplicateWeight: 0.8,
-  exposureRatio: 0.4,
-  blurEnabled: false,
-  blurThreshold: 60,
-  maxCaptionChars: 320,
-};
+import { LocalModelSettings } from "./LocalModelSettings";
+import { TranslationSettings } from "./TranslationSettings";
+import { SettingsDisclosure } from "./SettingsDisclosure";
 
 export function SettingsPage({ active }: { active: boolean }) {
   const {
@@ -61,24 +35,14 @@ export function SettingsPage({ active }: { active: boolean }) {
     appInfo,
     notify,
   } = useProject();
-  const root = useRoot();
+  const projectNameId = useId();
+  const triggerWordId = useId();
   const [projectName, setProjectName] = useState(project.name);
   const [model, setModel] = useState(project.model);
   const [triggerWord, setTriggerWord] = useState(project.triggerWord);
   const [triggerMode, setTriggerMode] = useState(project.triggerMode);
   const [defaultMode, setDefaultMode] = useState<"tags" | "nl" | "mixed">(project.defaultCaptionMode);
-  const [thresholds, setThresholds] = useState<Thresholds>({
-    ...DEFAULT_THRESHOLDS,
-    ...(project.settings.thresholds || {}),
-  });
-  const [recheckAfterSave, setRecheckAfterSave] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [pythonPath, setPythonPath] = useState(settings.pythonPath || "");
-  const [imageSlots, setImageSlots] = useState(settings.imageSlots || 4);
-  const [translateAppId, setTranslateAppId] = useState(settings.baiduTranslateAppId || "");
-  const [translateKey, setTranslateKey] = useState(settings.baiduTranslateKey || "");
   const [stats, setStats] = useState<StorageStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [portable, setPortable] = useState(false);
@@ -88,9 +52,6 @@ export function SettingsPage({ active }: { active: boolean }) {
   const [restorePending, setRestorePending] = useState<{ zip: string; target: string } | null>(null);
   const [clearPending, setClearPending] = useState(false);
   const [modelPending, setModelPending] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [downloadOpen, setDownloadOpen] = useState(false);
 
   useEffect(() => {
     setProjectName(project.name);
@@ -98,37 +59,7 @@ export function SettingsPage({ active }: { active: boolean }) {
     setTriggerWord(project.triggerWord);
     setTriggerMode(project.triggerMode);
     setDefaultMode(project.defaultCaptionMode);
-    setThresholds({ ...DEFAULT_THRESHOLDS, ...(project.settings.thresholds || {}) });
   }, [project]);
-
-  useEffect(() => {
-    setPythonPath(settings.pythonPath || "");
-    setImageSlots(settings.imageSlots || 4);
-    setTranslateAppId(settings.baiduTranslateAppId || "");
-    setTranslateKey(settings.baiduTranslateKey || "");
-  }, [
-    settings.pythonPath,
-    settings.imageSlots,
-    settings.baiduTranslateAppId,
-    settings.baiduTranslateKey,
-  ]);
-
-  const loadModels = useCallback(async () => {
-    setModelsLoading(true);
-    setModelError(null);
-    try {
-      const list = await api.models();
-      setModels(list.filter((item) => item.kind !== "vlm"));
-    } catch (error) {
-      setModelError(normalizeError(error).message);
-    } finally {
-      setModelsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (root.modelRevision > 0) void loadModels();
-  }, [root.modelRevision, loadModels]);
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
@@ -140,10 +71,6 @@ export function SettingsPage({ active }: { active: boolean }) {
       setStatsLoading(false);
     }
   }, []);
-
-  useEffect(() => {
-    void loadModels();
-  }, [loadModels]);
 
   useEffect(() => {
     if (active) void loadStats();
@@ -160,7 +87,7 @@ export function SettingsPage({ active }: { active: boolean }) {
     );
   }, [stats]);
 
-  const saveProject = async (recompute = false) => {
+  const saveProject = async () => {
     setSavingProject(true);
     try {
       await api.updateProject({
@@ -170,59 +97,18 @@ export function SettingsPage({ active }: { active: boolean }) {
         triggerMode,
         defaultCaptionMode: defaultMode,
         settings: {
-          thresholds,
           ...(model !== project.model
             ? { resolution: model === "sd15" ? [512, 512] : [1024, 1024] }
             : {}),
         },
-        recompute,
       });
       await refreshProject();
       notify({ tone: "success", message: S.settings.projectSaved });
-      if (recompute) {
-        try {
-          const result = await api.runQuality();
-          notify({
-            tone: "success",
-            message: S.quality.scanSummary(result.summary.blocking, result.summary.suggestions),
-          });
-        } catch {
-          // 仅标记为待重算
-        }
-      }
     } catch (error) {
       notify({ tone: "danger", title: S.errors.generic, message: normalizeError(error).message });
     } finally {
       setSavingProject(false);
     }
-  };
-
-  const saveRuntimeSettings = async () => {
-    await updateSettings({
-      pythonPath: pythonPath.trim() || null,
-      imageSlots: Math.min(8, Math.max(1, Math.round(imageSlots) || 4)),
-    });
-    notify({ message: S.settings.restartRequired });
-    await loadModels();
-  };
-
-  const saveTranslateSettings = async () => {
-    await updateSettings({
-      baiduTranslateAppId: translateAppId.trim() || null,
-      baiduTranslateKey: translateKey.trim() || null,
-    });
-    notify({ message: "提示词翻译设置已保存" });
-  };
-
-  const testWorker = async () => {
-    setTesting(true);
-    const ok = await root.pingWorker();
-    setTesting(false);
-    notify({
-      tone: ok ? "success" : "danger",
-      title: ok ? S.settings.workerOk : S.settings.workerFail,
-      message: ok ? appInfo?.workerPython || "运行时正常" : appInfo?.workerError || "运行时不可用",
-    });
   };
 
   const clearCache = async () => {
@@ -319,141 +205,17 @@ export function SettingsPage({ active }: { active: boolean }) {
     <div className="page">
       <div className="settings-page">
         <div className="settings-head">
-          <div>
-            <h1 className="page-title">{S.settings.title}</h1>
-            <div className="page-subtitle">
-              {project.name} · 项目设置、本地模型与存储诊断
-            </div>
-          </div>
+          <h1 className="page-title">{S.settings.title}</h1>
         </div>
 
         <div className="settings-grid">
-          <section className="settings-card">
-            <h3><Icon name="sun" />{S.settings.appearance}</h3>
-            <div className="theme-cards">
-              {(
-                [
-                  ["system", S.settings.themeSystem, "system"],
-                  ["light", S.settings.themeLight, "light"],
-                  ["dark", S.settings.themeDark, "dark"],
-                ] as const
-              ).map(([value, label, swatch]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={classNames("theme-card", settings.theme === value && "active")}
-                  onClick={() => void updateSettings({ theme: value })}
-                >
-                  <span className={`theme-swatch ${swatch}`}>
-                    <span className="swatch-page" />
-                    <span className="swatch-panel" />
-                  </span>
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-            <div className="settings-row">
-              <div className="settings-label">{S.settings.density}</div>
-              <div className="settings-control">
-                <Segmented
-                  value={settings.density}
-                  onChange={(value) => void updateSettings({ density: value as "comfortable" | "compact" })}
-                  options={[
-                    { value: "comfortable", label: S.settings.comfortable },
-                    { value: "compact", label: S.settings.compact },
-                  ]}
-                  compact
-                />
-              </div>
-            </div>
-            <div className="settings-row">
-              <div className="settings-label">
-                {S.settings.reduceTransparency}
-                <small>{S.settings.reduceTransparencyHint}</small>
-              </div>
-              <div className="settings-control" style={{ maxWidth: 90 }}>
-                <Toggle
-                  checked={settings.reduceTransparency}
-                  onChange={(value) => void updateSettings({ reduceTransparency: value })}
-                  label=""
-                />
-              </div>
-            </div>
-            <div className="settings-row">
-              <div className="settings-label">
-                {S.settings.reduceMotion}
-                <small>{S.settings.reduceMotionHint}</small>
-              </div>
-              <div className="settings-control" style={{ maxWidth: 90 }}>
-                <Toggle
-                  checked={settings.reduceMotion}
-                  onChange={(value) => void updateSettings({ reduceMotion: value })}
-                  label=""
-                />
-              </div>
-            </div>
-            <div className="settings-row">
-              <div className="settings-label">
-                {S.settings.smoothZoom}
-                <small>{S.settings.smoothZoomHint}</small>
-              </div>
-              <div className="settings-control" style={{ maxWidth: 90 }}>
-                <Toggle
-                  checked={settings.smoothZoom}
-                  onChange={(value) => void updateSettings({ smoothZoom: value })}
-                  label=""
-                />
-              </div>
-            </div>
-            <div className="settings-row">
-              <div className="settings-label">{S.settings.highContrast}</div>
-              <div className="settings-control" style={{ maxWidth: 90 }}>
-                <Toggle
-                  checked={settings.highContrast}
-                  onChange={(value) => void updateSettings({ highContrast: value })}
-                  label=""
-                />
-              </div>
-            </div>
-            <div className="settings-row">
-              <div className="settings-label">{S.settings.largeText}</div>
-              <div className="settings-control" style={{ maxWidth: 90 }}>
-                <Toggle
-                  checked={settings.largeText}
-                  onChange={(value) => void updateSettings({ largeText: value })}
-                  label=""
-                />
-              </div>
-            </div>
-            <Field label={`${S.settings.gridCard} · ${settings.gridCardMin}px`}>
-              <input
-                type="range"
-                min={112}
-                max={168}
-                step={4}
-                value={settings.gridCardMin}
-                onChange={(event) => void updateSettings({ gridCardMin: Number(event.target.value) })}
-              />
-            </Field>
-            <Field label={`${S.settings.inspectorWidth} · ${settings.inspectorWidth}px`}>
-              <input
-                type="range"
-                min={280}
-                max={420}
-                step={8}
-                value={settings.inspectorWidth}
-                onChange={(event) => void updateSettings({ inspectorWidth: Number(event.target.value) })}
-              />
-            </Field>
-          </section>
-
-          <section className="settings-card">
+          <section className="settings-card full project-settings">
             <h3><Icon name="settings" />{S.settings.project}</h3>
-            <Field label={S.settings.projectName}>
-              <input className="input" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
-            </Field>
-            <div className="grid-2">
-              <Field label={S.settings.baseModel} hint={`当前 ${formatNumber(project.counts.total)} 张图片；更改模型不会自动重算处理配方。`}>
+            <div className="settings-fields">
+              <Field label={S.settings.projectName} htmlFor={projectNameId}>
+                <input id={projectNameId} className="input" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
+              </Field>
+              <Field label={S.settings.baseModel}>
                 <Select
                   value={model}
                   onChange={(next) => {
@@ -471,6 +233,7 @@ export function SettingsPage({ active }: { active: boolean }) {
               <Field label={S.settings.defaultCaptionMode}>
                 <Segmented
                   value={defaultMode}
+                  ariaLabel={S.settings.defaultCaptionMode}
                   onChange={(value) => setDefaultMode(value as "tags" | "nl" | "mixed")}
                   options={[
                     { value: "tags", label: S.settings.tags },
@@ -479,277 +242,39 @@ export function SettingsPage({ active }: { active: boolean }) {
                   ]}
                 />
               </Field>
+              <Field label={S.settings.triggerWord} htmlFor={triggerWordId}>
+                <input id={triggerWordId} className="input" value={triggerWord} onChange={(event) => setTriggerWord(event.target.value)} />
+              </Field>
+              <Field label={S.settings.triggerMode}>
+                <Select
+                  value={triggerMode}
+                  onChange={setTriggerMode}
+                  ariaLabel={S.settings.triggerMode}
+                  options={[
+                    { value: "first", label: S.settings.triggerFirst },
+                    { value: "prefix", label: S.settings.triggerPrefix },
+                    { value: "manual", label: S.settings.triggerManual },
+                  ]}
+                />
+              </Field>
             </div>
-            <Field label={S.settings.triggerWord}>
-              <input className="input" value={triggerWord} onChange={(event) => setTriggerWord(event.target.value)} />
-            </Field>
-            <Field label={S.settings.triggerMode}>
-              <Select
-                value={triggerMode}
-                onChange={setTriggerMode}
-                ariaLabel={S.settings.triggerMode}
-                options={[
-                  { value: "first", label: S.settings.triggerFirst },
-                  { value: "prefix", label: S.settings.triggerPrefix },
-                  { value: "manual", label: S.settings.triggerManual },
-                ]}
-              />
-            </Field>
             <div className="row-wrap settings-save-row">
-              <Toggle
-                checked={recheckAfterSave}
-                onChange={setRecheckAfterSave}
-                disabled={savingProject}
-                label="保存后重新检查"
-              />
-              <button type="button" className="btn primary" onClick={() => void saveProject(recheckAfterSave)} disabled={savingProject}>
+              <button type="button" className="btn primary" onClick={() => void saveProject()} disabled={savingProject}>
                 {savingProject ? <Spinner /> : <Icon name="save" />}
                 {S.settings.saveProject}
               </button>
             </div>
           </section>
 
-          <RegexGuide />
+          <LocalModelSettings active={active} projectSettings />
           <VisionSettings active={active} />
-
-          <section className="settings-card full">
-            <h3><Icon name="shield" />{S.settings.thresholds}</h3>
-            <div className="settings-grid" style={{ gap: 12 }}>
-              <Field label={`${S.settings.lowResolutionRatio} · ${Math.round(thresholds.lowResolutionRatio * 100)}%`}>
-                <input
-                  type="range"
-                  min={20}
-                  max={100}
-                  step={5}
-                  value={Math.round(thresholds.lowResolutionRatio * 100)}
-                  onChange={(event) =>
-                    setThresholds({ ...thresholds, lowResolutionRatio: Number(event.target.value) / 100 })
-                  }
-                />
-              </Field>
-              <Field label={S.settings.extremeAspect}>
-                <input
-                  className="input number"
-                  type="number"
-                  min={1.5}
-                  max={10}
-                  step={0.1}
-                  value={thresholds.extremeAspect}
-                  onChange={(event) => setThresholds({ ...thresholds, extremeAspect: Number(event.target.value) })}
-                />
-              </Field>
-              <Field label={`${S.settings.cropRatio} · ${Math.round(thresholds.cropRatio * 100)}%`}>
-                <input
-                  type="range"
-                  min={5}
-                  max={90}
-                  step={5}
-                  value={Math.round(thresholds.cropRatio * 100)}
-                  onChange={(event) => setThresholds({ ...thresholds, cropRatio: Number(event.target.value) / 100 })}
-                />
-              </Field>
-              <Field label={`${S.settings.padRatio} · ${Math.round(thresholds.padRatio * 100)}%`}>
-                <input
-                  type="range"
-                  min={5}
-                  max={80}
-                  step={5}
-                  value={Math.round(thresholds.padRatio * 100)}
-                  onChange={(event) => setThresholds({ ...thresholds, padRatio: Number(event.target.value) / 100 })}
-                />
-              </Field>
-              <Field label={S.settings.duplicateDistance}>
-                <input
-                  className="input number"
-                  type="number"
-                  min={1}
-                  max={16}
-                  value={thresholds.duplicateDistance}
-                  onChange={(event) => setThresholds({ ...thresholds, duplicateDistance: Number(event.target.value) })}
-                />
-              </Field>
-              <Field label={`${S.settings.exposureRatio} · ${Math.round(thresholds.exposureRatio * 100)}%`}>
-                <input
-                  type="range"
-                  min={10}
-                  max={90}
-                  step={5}
-                  value={Math.round(thresholds.exposureRatio * 100)}
-                  onChange={(event) => setThresholds({ ...thresholds, exposureRatio: Number(event.target.value) / 100 })}
-                />
-              </Field>
-              <Field label={S.settings.maxCaptionChars}>
-                <input
-                  className="input number"
-                  type="number"
-                  min={40}
-                  max={2000}
-                  value={thresholds.maxCaptionChars}
-                  onChange={(event) => setThresholds({ ...thresholds, maxCaptionChars: Number(event.target.value) })}
-                />
-              </Field>
-              <div className="row" style={{ alignItems: "flex-end", gap: 12 }}>
-                <Toggle
-                  checked={thresholds.blurEnabled}
-                  onChange={(value) => setThresholds({ ...thresholds, blurEnabled: value })}
-                  label={S.settings.blurEnabled}
-                />
-                <Field label={S.settings.blurThreshold}>
-                  <input
-                    className="input number"
-                    type="number"
-                    min={0}
-                    step={5}
-                    value={thresholds.blurThreshold}
-                    onChange={(event) => setThresholds({ ...thresholds, blurThreshold: Number(event.target.value) })}
-                  />
-                </Field>
-              </div>
-            </div>
-            <span className="hint">{S.settings.recomputeHint}</span>
-          </section>
-
-          <section className="settings-card full">
-            <h3><Icon name="sparkles" />提示词翻译</h3>
-            <p className="hint">
-              百度翻译未配置或请求失败时，文本会发送至 MyMemory。
-            </p>
-            <div className="grid-2">
-              <Field label="百度翻译 AppID">
-                <input
-                  className="input mono"
-                  value={translateAppId}
-                  onChange={(event) => setTranslateAppId(event.target.value)}
-                  placeholder="可选"
-                />
-              </Field>
-              <Field label="百度翻译密钥">
-                <input
-                  className="input mono"
-                  type="password"
-                  value={translateKey}
-                  onChange={(event) => setTranslateKey(event.target.value)}
-                  placeholder="可选"
-                />
-              </Field>
-            </div>
-            <div className="row" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="btn subtle sm" onClick={() => void saveTranslateSettings()}>
-                <Icon name="save" className="sm" />
-                保存翻译设置
-              </button>
-            </div>
-          </section>
-
-          <section className="settings-card full">
-            <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-              <h3><Icon name="sparkles" />{S.settings.localModels}</h3>
-              <div className="row" style={{ gap: 8 }}>
-                <button type="button" className="btn secondary sm" onClick={() => setDownloadOpen(true)}>
-                  <Icon name="download" className="sm" />
-                  下载模型
-                </button>
-                <button type="button" className="btn ghost sm" onClick={() => void loadModels()} disabled={modelsLoading}>
-                  {modelsLoading ? <Spinner /> : <Icon name="refresh" className="sm" />}
-                  {S.common.refresh}
-                </button>
-              </div>
-            </div>
-            {modelError ? <Notice tone="danger">{modelError}</Notice> : null}
-            {models.length === 0 && !modelsLoading ? (
-              <Notice tone="warning">尚未安装本地模型。</Notice>
-            ) : (
-              <table className="model-table">
-                <thead>
-                  <tr>
-                    <th>{S.settings.modelName}</th>
-                    <th>{S.settings.modelUse}</th>
-                    <th>{S.settings.modelVersion}</th>
-                    <th>{S.settings.modelSize}</th>
-                    <th>{S.settings.modelDevice}</th>
-                    <th>{S.settings.modelStatus}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {models.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <div style={{ fontWeight: 600 }}>{item.name}</div>
-                        <div className="mono" style={{ fontSize: 10, color: "var(--faint)", maxWidth: 260, overflowWrap: "anywhere" }}>
-                          {item.path}
-                        </div>
-                      </td>
-                      <td>{item.kind === "wd14-tagger" ? "标签建议" : "自然语言描述"}</td>
-                      <td>{item.version}</td>
-                      <td>{item.sizeBytes > 0 ? formatBytes(item.sizeBytes) : "—"}</td>
-                      <td>{item.device}</td>
-                      <td>
-                        <Badge tone={item.status === "available" ? "success" : "warning"}>
-                          {item.status === "available" ? S.settings.modelAvailable : S.settings.modelUnavailable}
-                        </Badge>
-                        <div className="hint" style={{ marginTop: 4, maxWidth: 240 }}>{item.note}</div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            <div className="grid-2">
-              <Field label={S.settings.modelsDir}>
-                <div className="input-row">
-                  <input
-                    className="input mono"
-                    style={{ fontSize: 11 }}
-                    value={appInfo?.modelsDir || "—"}
-                    readOnly
-                    aria-label="模型存放目录"
-                  />
-                  <button type="button" className="btn subtle" onClick={() => void api.openModelsDir().catch((error) => notify({ tone: "danger", message: normalizeError(error).message }))}>
-                    <Icon name="folder-open" />
-                  </button>
-                </div>
-              </Field>
-              <Field label={S.settings.pythonPath} hint={S.settings.pythonHint}>
-                <div className="input-row">
-                  <input
-                    className="input mono"
-                    style={{ fontSize: 11 }}
-                    value={pythonPath}
-                    onChange={(event) => setPythonPath(event.target.value)}
-                    placeholder="自动检测 python"
-                  />
-                  <button type="button" className="btn subtle" onClick={() => void saveRuntimeSettings()}>
-                    <Icon name="save" />
-                  </button>
-                </div>
-              </Field>
-              <Field label="图像处理并发" hint="1–8 个本地图像进程；批量导入时提高可加速，过大占用更多内存，重启后生效。">
-                <input
-                  className="input number"
-                  type="number"
-                  min={1}
-                  max={8}
-                  value={imageSlots}
-                  onChange={(event) => setImageSlots(Number(event.target.value) || 2)}
-                />
-              </Field>
-            </div>
-            <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-              <span className="hint">
-                运行时：{appInfo?.workerPython || "—"} · {appInfo?.workerReady ? "可用" : "未就绪"}
-                {appInfo?.workerError ? ` · ${appInfo.workerError}` : ""}
-              </span>
-              <button type="button" className="btn subtle" onClick={() => void testWorker()} disabled={testing}>
-                {testing ? <Spinner /> : <Icon name="play" />}
-                {S.settings.testWorker}
-              </button>
-            </div>
-          </section>
+          <TranslationSettings active={active} />
 
           <section className="settings-card">
             <div className="row" style={{ justifyContent: "space-between" }}>
               <h3><Icon name="hard-drive" />{S.settings.storage}</h3>
-              <button type="button" className="btn ghost sm" onClick={() => void loadStats()} disabled={statsLoading}>
+              <button type="button" className="btn ghost icon" title="刷新存储统计" aria-label="刷新存储统计"
+                onClick={() => void loadStats()} disabled={statsLoading}>
                 {statsLoading ? <Spinner /> : <Icon name="refresh" className="sm" />}
               </button>
             </div>
@@ -846,7 +371,143 @@ export function SettingsPage({ active }: { active: boolean }) {
           </section>
 
           <section className="settings-card full">
-            <h3><Icon name="keyboard" />{S.settings.shortcuts}</h3>
+            <h3><Icon name="sun" />{S.settings.appearance}</h3>
+            <div className="theme-cards">
+              {(
+                [
+                  ["system", S.settings.themeSystem, "system"],
+                  ["light", S.settings.themeLight, "light"],
+                  ["dark", S.settings.themeDark, "dark"],
+                ] as const
+              ).map(([value, label, swatch]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={classNames("theme-card", settings.theme === value && "active")}
+                  onClick={() => void updateSettings({ theme: value })}
+                >
+                  <span className={`theme-swatch ${swatch}`}>
+                    <span className="swatch-page" />
+                    <span className="swatch-panel" />
+                  </span>
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+            <div className="settings-row">
+              <div className="settings-label">{S.settings.density}</div>
+              <div className="settings-control">
+                <Segmented
+                  value={settings.density}
+                  onChange={(value) => void updateSettings({ density: value as "comfortable" | "compact" })}
+                  options={[
+                    { value: "comfortable", label: S.settings.comfortable },
+                    { value: "compact", label: S.settings.compact },
+                  ]}
+                  compact
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="settings-label">
+                {S.settings.reduceTransparency}
+                <small>{S.settings.reduceTransparencyHint}</small>
+              </div>
+              <div className="settings-control" style={{ maxWidth: 90 }}>
+                <Toggle
+                  checked={settings.reduceTransparency}
+                  onChange={(value) => void updateSettings({ reduceTransparency: value })}
+                  label=""
+                  ariaLabel={S.settings.reduceTransparency}
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="settings-label">
+                {S.settings.reduceMotion}
+                <small>{S.settings.reduceMotionHint}</small>
+              </div>
+              <div className="settings-control" style={{ maxWidth: 90 }}>
+                <Toggle
+                  checked={settings.reduceMotion}
+                  onChange={(value) => void updateSettings({ reduceMotion: value })}
+                  label=""
+                  ariaLabel={S.settings.reduceMotion}
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="settings-label">
+                {S.settings.smoothZoom}
+                <small>{S.settings.smoothZoomHint}</small>
+              </div>
+              <div className="settings-control" style={{ maxWidth: 90 }}>
+                <Toggle
+                  checked={settings.smoothZoom}
+                  onChange={(value) => void updateSettings({ smoothZoom: value })}
+                  label=""
+                  ariaLabel={S.settings.smoothZoom}
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="settings-label">{S.settings.highContrast}</div>
+              <div className="settings-control" style={{ maxWidth: 90 }}>
+                <Toggle
+                  checked={settings.highContrast}
+                  onChange={(value) => void updateSettings({ highContrast: value })}
+                  label=""
+                  ariaLabel={S.settings.highContrast}
+                />
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="settings-label">{S.settings.largeText}</div>
+              <div className="settings-control" style={{ maxWidth: 90 }}>
+                <Toggle
+                  checked={settings.largeText}
+                  onChange={(value) => void updateSettings({ largeText: value })}
+                  label=""
+                  ariaLabel={S.settings.largeText}
+                />
+              </div>
+            </div>
+            <div className="settings-fields">
+              <Field label={S.settings.gridCard}>
+                <div className="settings-range">
+                  <input
+                    type="range"
+                    aria-label={S.settings.gridCard}
+                    aria-valuetext={`${settings.gridCardMin} 像素`}
+                    min={112}
+                    max={168}
+                    step={4}
+                    value={settings.gridCardMin}
+                    onChange={(event) => void updateSettings({ gridCardMin: Number(event.target.value) })}
+                  />
+                  <span className="settings-range-value" aria-hidden="true">{settings.gridCardMin} px</span>
+                </div>
+              </Field>
+              <Field label={S.settings.inspectorWidth}>
+                <div className="settings-range">
+                  <input
+                    type="range"
+                    aria-label={S.settings.inspectorWidth}
+                    aria-valuetext={`${settings.inspectorWidth} 像素`}
+                    min={280}
+                    max={420}
+                    step={8}
+                    value={settings.inspectorWidth}
+                    onChange={(event) => void updateSettings({ inspectorWidth: Number(event.target.value) })}
+                  />
+                  <span className="settings-range-value" aria-hidden="true">{settings.inspectorWidth} px</span>
+                </div>
+              </Field>
+            </div>
+          </section>
+
+          <section className="settings-card full settings-reference" aria-label="参考">
+            <SettingsDisclosure title={S.settings.shortcuts} icon="keyboard">
             <div className="shortcut-list">
               {[
                 [S.settings.shortcutOpen, ["Ctrl", "O"]],
@@ -869,11 +530,12 @@ export function SettingsPage({ active }: { active: boolean }) {
                 </div>
               ))}
             </div>
+            </SettingsDisclosure>
+            <RegexGuide />
           </section>
         </div>
       </div>
 
-      <ModelDownloadDialog open={downloadOpen} onClose={() => setDownloadOpen(false)} />
 
       <ConfirmDialog
         open={clearPending}

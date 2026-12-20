@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """WD14 tagger 本地推理适配器。
 
-由 Yoyoku 应用通过自带的 Python 运行，读取本地 ONNX 模型并与
+由 Yoyoku 应用通过所选的 Python 运行，读取本地 ONNX 模型并与
 selected_tags.csv 按模型列顺序映射。默认输出单行 JSON；使用
 `--serve` 时进入常驻模式，模型只加载一次，逐行处理图片请求。
 """
@@ -47,9 +47,17 @@ def load_model(model_dir, cpu):
         raise FileNotFoundError("模型目录缺少 model.onnx 或 selected_tags.csv")
 
     providers = ["CPUExecutionProvider"]
-    if not cpu and "CUDAExecutionProvider" in get_available_providers():
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-    session = InferenceSession(model_path, providers=providers)
+    options = {}
+    if not cpu:
+        available = get_available_providers()
+        if "CUDAExecutionProvider" in available:
+            providers.insert(0, "CUDAExecutionProvider")
+        elif "DmlExecutionProvider" in available:
+            from onnxruntime import SessionOptions
+            options["sess_options"] = SessionOptions()
+            options["sess_options"].enable_mem_pattern = False
+            providers.insert(0, "DmlExecutionProvider")
+    session = InferenceSession(model_path, providers=providers, **options)
 
     input_meta = session.get_inputs()[0]
     shape = input_meta.shape
@@ -59,7 +67,7 @@ def load_model(model_dir, cpu):
 
     with open(tags_path, "r", encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    device = "GPU" if providers and providers[0].startswith("CUDA") else "CPU"
+    device = "CPU" if session.get_providers()[0] == "CPUExecutionProvider" else "GPU"
     return session, rows, input_name, output_name, size, device
 
 

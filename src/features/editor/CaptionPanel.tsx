@@ -1028,7 +1028,6 @@ export function CaptionPanel({
           </div>
         )}
         <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-          <span className="hint">Enter 添加短语</span>
           <div className="row" style={{ gap: 8, marginLeft: "auto", flexWrap: "wrap" }}>
             <Dropdown
               width={280}

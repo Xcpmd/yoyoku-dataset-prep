@@ -275,6 +275,18 @@ export interface AssetFilter {
 
 export type RegexSearchTarget = "all" | "name" | "path" | "tag" | "caption" | "note";
 
+export type RegexTestRequest = {
+  pattern: string;
+  ignoreCase: boolean;
+  targets: string[];
+  replacement?: string;
+};
+
+export type RegexTestResult =
+  | { kind: "match"; matches: { name: string | null; text: string | null; truncated: boolean }[][]; moreMatches: boolean; moreGroups: boolean }
+  | { kind: "replace"; output: string; count: number }
+  | { kind: "error"; message: string };
+
 export type FilterExpression =
   | { kind: "group"; mode: "all" | "any"; negated: boolean; children: FilterExpression[] }
   | { kind: "rule"; field: string; operator: string; value: string; negated: boolean };
@@ -811,6 +823,9 @@ export interface AppInfo {
   version: string;
   dataDir: string;
   modelsDir: string;
+  defaultModelsDir: string;
+  bundledPython: string;
+  selectedPython: string;
   workerReady: boolean;
   workerPython: string;
   workerScript: string;
@@ -822,6 +837,13 @@ export interface AppInfo {
 export interface TranslateResult {
   translations: string[];
   provider: "baidu" | "mymemory" | "unknown" | string;
+}
+
+export interface TranslationSettings {
+  useIndex: boolean;
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
 }
 
 export interface PromptLibraryEntry {
@@ -973,7 +995,6 @@ export interface ProjectUpdate {
   triggerMode?: string;
   defaultCaptionMode?: CaptionMode;
   settings?: Record<string, any>;
-  recompute?: boolean;
 }
 
 export interface ApiErrorShape {

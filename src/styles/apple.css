@@ -114,7 +114,7 @@
 body {
   font-size: 15px;
   line-height: 1.47;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   background: var(--page);
 }
 
@@ -126,17 +126,41 @@ h4 {
 }
 
 .page-title {
-  font-size: clamp(30px, 3vw, 40px);
-  line-height: 1.1;
+  font-size: 24px;
+  line-height: 1.2;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: 0;
 }
 
 .page-subtitle {
-  margin-top: 6px;
-  font-size: 15px;
+  margin-top: 4px;
+  font-size: 13px;
   color: var(--muted);
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
+}
+
+.page-subtitle strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.field > .label,
+.group-title {
+  letter-spacing: 0;
+}
+
+.info-row .k,
+.inspector-property dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.info-row .v,
+.inspector-property dd {
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .head-count {
@@ -291,15 +315,6 @@ h4 {
   min-height: 38px;
   font-size: 13.5px;
   color: var(--faint);
-}
-
-.sidebar-hint {
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  color: var(--faint);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 /* ── Buttons / inputs ─────────────────────────────────────────── */
@@ -668,7 +683,7 @@ h4 {
 /* ── Settings ────────────────────────────────────────────────── */
 .settings-page {
   max-width: 1200px;
-  gap: 28px;
+  gap: 16px;
 }
 
 .settings-head {
@@ -676,14 +691,151 @@ h4 {
 }
 
 .settings-card {
-  padding: 24px;
-  border-radius: 18px;
+  min-width: 0;
+  padding: 16px;
+  gap: 12px;
+  border-radius: 8px;
 }
 
-.settings-card > h3 {
+.settings-card > h3,
+.local-model-header > h3 {
   font-size: 17px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
+  margin-block: 0;
+}
+
+.local-model-header > h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-stack, .settings-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+}
+
+.project-settings .settings-fields {
+  align-items: end;
+}
+
+.project-settings .settings-fields .field > :is(.input, .select-trigger, .segmented) {
+  min-height: 44px;
+}
+
+.project-settings .settings-fields .field > :is(.input, .select-trigger) {
+  padding-block: 8px;
+}
+
+.project-settings .segmented button {
+  min-height: 36px;
+  min-width: 0;
+  flex: 1;
+  justify-content: center;
+  padding-inline: 6px;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.settings-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7ch;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+}
+
+.settings-range input {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-range-value {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .settings-card .btn.icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.settings-reference {
+  gap: 0;
+  padding-block: 0;
+}
+
+.settings-disclosure {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+}
+
+.settings-reference > .settings-disclosure:first-child {
+  border-top: 0;
+}
+
+.settings-disclosure > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-block: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+
+.settings-disclosure-detail {
+  margin-inline-start: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.settings-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-disclosure > summary > .disclosure-chevron {
+  color: var(--muted);
+  flex: none;
+}
+
+.settings-disclosure[open] > summary > .disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+.settings-disclosure-content {
+  display: grid;
+  gap: 12px;
+  padding-block: 4px 12px;
+}
+
+.settings-disclosure:not([open]) > .settings-disclosure-content {
+  display: none;
+}
+
+.settings-disclosure > summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.vision-settings .vision-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.vision-settings .input-row > .select {
+  flex: 1;
+  min-width: 0;
 }
 
 .settings-card > p,
