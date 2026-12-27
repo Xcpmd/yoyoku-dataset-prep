@@ -1,6 +1,6 @@
 [package]
 name = "yoyoku-dataset-prep"
-version = "1.0.0"
+version = "1.0.2"
 description = "Yoyoku Dataset Prep"
 authors = ["Yoyoku"]
 edition = "2021"

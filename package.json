@@ -1,7 +1,7 @@
 {
   "name": "yoyoku-dataset-prep",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Yoyoku Dataset Prep — Stable Diffusion LoRA 训练集预处理工具",
   "type": "module",
   "scripts": {
