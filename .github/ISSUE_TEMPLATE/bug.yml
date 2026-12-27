@@ -1,0 +1,37 @@
+name: 问题报告
+description: 报告应用崩溃、意外行为或错误结果。
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Yoyoku 版本
+      description: 请填写安装包版本；从源码运行时请填写提交哈希。
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 请注明出现问题的页面、使用的选项，以及从打开项目到出现问题的操作。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 可附错误消息、脱敏日志或截图。请勿上传私有训练图片、标注、令牌或个人路径。
+    validations:
+      required: true

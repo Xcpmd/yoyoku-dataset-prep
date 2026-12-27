@@ -1,0 +1,22 @@
+name: 功能建议
+description: 建议改进数据集整理、打标、质检或导出流程。
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景
+      description: 你想完成什么？目前卡在哪一步？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的改进
+      description: 描述期望的行为或结果。若与训练集格式有关，请注明目标格式。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 现有替代做法
+      description: 可选。你现在如何解决这个问题？

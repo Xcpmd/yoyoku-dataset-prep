@@ -374,7 +374,14 @@ mod tests {
 
     use std::io::Write;
 
-    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/import-set/alpha/a.jpg");
+    fn fixture() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let pixels = image::RgbImage::from_pixel(500, 500, image::Rgb([30, 120, 180]));
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&pixels)
+            .expect("encode test fixture");
+        bytes
+    }
 
     fn roundtrip(
         workspace: &Path,
@@ -389,7 +396,8 @@ mod tests {
             default_caption_mode: "tags".into(),
         })
         .expect("project");
-        let hash = util::sha256_bytes(FIXTURE);
+        let fixture = fixture();
+        let hash = util::sha256_bytes(&fixture);
         let filename = "reference.jpg";
         let reference_root = workspace.join("reference");
         let (source, root_id) = if portable {
@@ -402,7 +410,7 @@ mod tests {
         } else {
             (project.originals_dir().join(format!("{hash}.jpg")), None)
         };
-        fs::write(&source, FIXTURE).expect("fixture image");
+        fs::write(&source, &fixture).expect("fixture image");
         let collection = crate::project::collections::create(
             &project,
             &crate::project::collections::CollectionCreate {
@@ -422,7 +430,7 @@ mod tests {
                     ext, format, bytes, orig_width, orig_height, norm_width, norm_height,
                     out_width, out_height, imported_at, sort_index)
                  VALUES('image', ?1, ?2, ?3, ?3, 'jpg', 'JPEG', ?4, 500, 500, 500, 500, 500, 500, ?5, 1)",
-                params![hash, root_id, filename, FIXTURE.len() as i64, util::now_iso()],
+                params![hash, root_id, filename, fixture.len() as i64, util::now_iso()],
             ).expect("asset row");
             conn.execute(
                 "INSERT INTO collection_assets VALUES(?1, 'image')",
@@ -464,7 +472,7 @@ mod tests {
             db::get_asset(&conn, "image").expect("restored asset")
         };
         let original = project.source_path(&asset).expect("restored source path");
-        assert_eq!(fs::read(&original).expect("restored image"), FIXTURE);
+        assert_eq!(fs::read(&original).expect("restored image"), fixture());
         original
     }
 
